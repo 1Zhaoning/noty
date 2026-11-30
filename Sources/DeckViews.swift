@@ -675,20 +675,15 @@ func edgeTabShape(onRight: Bool, radius r: CGFloat = DeckGeom.tabCornerRadius) -
 struct VerticalTabLabel: View {
     let title: String
     let strip: CGFloat
-    let onRight: Bool
     let ink: Color
     var inkOpacity = 0.85
 
     var body: some View {
         let runs = VerticalLabelLayout.runs(for: title.uppercased())
         let fitted = VerticalLabelLayout.fittingRuns(runs, maxAdvance: strip - DeckGeom.labelInset)
-        // Mixed titles read top to bottom. A fully rotated title keeps the
-        // edge's reading direction and carries its ellipsis at the reading end.
-        let readsUpward = !onRight && !runs.contains { $0.orientation == .upright }
-        let displayRuns = readsUpward ? Array(fitted.reversed()) : fitted
         VStack(spacing: 0) {
-            ForEach(Array(displayRuns.enumerated()), id: \.offset) { _, run in
-                runView(run, rotation: readsUpward ? -90 : 90)
+            ForEach(Array(fitted.enumerated()), id: \.offset) { _, run in
+                runView(run)
             }
         }
         .foregroundStyle(ink.opacity(inkOpacity))
@@ -696,7 +691,7 @@ struct VerticalTabLabel: View {
     }
 
     @ViewBuilder
-    private func runView(_ run: VerticalLabelRun, rotation: Double) -> some View {
+    private func runView(_ run: VerticalLabelRun) -> some View {
         switch run.orientation {
         case .upright:
             Text(run.text)
@@ -710,7 +705,7 @@ struct VerticalTabLabel: View {
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
                 .frame(width: run.advance, height: DeckGeom.tabWidth)
-                .rotationEffect(.degrees(rotation))
+                .rotationEffect(.degrees(90))
                 .frame(width: DeckGeom.tabWidth, height: run.advance)
         case .ellipsis:
             let diameter = VerticalLabelRun.ellipsisDotDiameter
@@ -781,7 +776,6 @@ struct VerticalTab: View {
                         x: onRight ? -3 : 3, y: lifted ? 6 : 2)
             VerticalTabLabel(title: note.displayTitle,
                              strip: strip,
-                             onRight: onRight,
                              ink: note.palette.ink)
                 .offset(x: onRight ? -DeckGeom.bleed / 2 : DeckGeom.bleed / 2)
         }
@@ -961,7 +955,7 @@ struct EmptyTab: View {
             ZStack(alignment: .top) {
                 edgeTabShape(onRight: onRight).fill(.ultraThinMaterial)
                 VerticalTabLabel(title: L10n.text("note.new_tab"), strip: strip,
-                                 onRight: onRight, ink: .secondary, inkOpacity: 1)
+                                 ink: .secondary, inkOpacity: 1)
             }
             .frame(width: DeckGeom.tabWidth, height: height, alignment: .top)
             .contentShape(Rectangle())

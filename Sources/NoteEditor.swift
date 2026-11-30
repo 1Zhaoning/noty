@@ -1157,7 +1157,7 @@ struct NoteEditorView: View {
             .overlay {
                 VerticalTabLabel(title: note.displayTitle,
                                  strip: deck.noteSize.height - 44 + DeckGeom.labelInset,
-                                 onRight: onRight, ink: pal.ink, inkOpacity: 0.7)
+                                 ink: pal.ink, inkOpacity: 0.7)
             }
             .clipped()
             .overlay(alignment: onRight ? .trailing : .leading) {
