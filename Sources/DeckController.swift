@@ -198,6 +198,10 @@ final class DeckController: NSObject {
         panel.orderFrontRegardless()
     }
 
+    func hide() {
+        panel.orderOut(nil)
+    }
+
     // MARK: Transitions
 
     private func setState(_ new: DeckState) {
@@ -775,7 +779,7 @@ final class DeckManager {
     func rebuild() {
         let targetIDs = targetDisplayIDs()
         for id in Array(decks.keys) where !targetIDs.contains(id) {
-            decks.removeValue(forKey: id)
+            decks.removeValue(forKey: id)?.hide()
         }
         for id in targetIDs where decks[id] == nil {
             let d = DeckController(displayID: id)

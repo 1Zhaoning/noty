@@ -5,7 +5,8 @@ import Darwin
 
 struct DeckRootView: View {
     @ObservedObject var deck: DeckModel
-    unowned let controller: DeckController
+    // SwiftUI can finish a pending update after a display's deck is removed.
+    weak var controller: DeckController?
     @ObservedObject var store = NoteStore.shared
 
     private var onRight: Bool { !deck.onLeftEdge }
@@ -141,7 +142,7 @@ struct PillView: View {
 
 struct FanColumn: View {
     @ObservedObject var deck: DeckModel
-    unowned let controller: DeckController
+    weak var controller: DeckController?
     let notes: [Note]
     let layout: DeckLayout
     let onRight: Bool
@@ -232,7 +233,8 @@ struct FanColumn: View {
                 .overlay(alignment: onRight ? .trailing : .leading) { spine }
 
                 DeckMoveGrip(width: gripWidth, onRight: onRight, isVisible: isRevealed && deck.state == .fan,
-                             onMove: moveFan, onDrop: finishFanMove, onCancel: controller.cancelFanMove)
+                             onMove: moveFan, onDrop: finishFanMove,
+                             onCancel: { controller?.cancelFanMove() })
                     .opacity(isRevealed && deck.state == .fan ? 1 : 0)
                     .allowsHitTesting(isRevealed && deck.state == .fan)
             }
@@ -268,7 +270,7 @@ struct FanColumn: View {
         .onChange(of: deck.state) { _, newState in
             if newState != .fan {
                 hoveredNoteID = nil
-                controller.cancelFanMove()
+                controller?.cancelFanMove()
             }
             if newState == .rest {
                 appeared = false
@@ -286,13 +288,13 @@ struct FanColumn: View {
             cancelHoverOpen()
             cancelHoverPreview()
         }
-        controller.moveFan(by: offset)
+        controller?.moveFan(by: offset)
     }
 
     private func finishFanMove(_ offset: CGFloat) {
         let start = layout.fanTop(position: deck.yPosition, pillHeight: pillHeight)
         let position = layout.deckPosition(fanTop: start + offset, pillHeight: pillHeight)
-        controller.finishFanMove(position: position)
+        controller?.finishFanMove(position: position)
     }
 
     private var actionIndex: Int { max(1, min(notes.count, Settings.fanLimit)) }
@@ -404,7 +406,7 @@ struct FanColumn: View {
         let work = DispatchWorkItem {
             guard deck.openOnHover, dragID == nil, deck.state.expandedID != id else { return }
             previewNoteID = nil
-            controller.expand(id)
+            controller?.expand(id)
         }
         hoverWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + Settings.openOnHoverDelay, execute: work)
@@ -467,8 +469,8 @@ struct FanColumn: View {
     }
 
     private func open(_ note: Note) {
-        if deck.state.expandedID == note.id { controller.collapse() }
-        else { controller.expand(note.id) }
+        if deck.state.expandedID == note.id { controller?.collapse() }
+        else { controller?.expand(note.id) }
     }
 
     /// The dashed rule the deck hangs from, right at the screen edge.

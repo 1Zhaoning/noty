@@ -1084,7 +1084,7 @@ struct NoteTextDirectionMenu: View {
 struct NoteEditorView: View {
     let note: Note
     @ObservedObject var deck: DeckModel
-    unowned let controller: DeckController
+    weak var controller: DeckController?
     var onRight: Bool = true
 
     @ObservedObject private var store = NoteStore.shared
@@ -1178,14 +1178,14 @@ struct NoteEditorView: View {
                         detaching = true
                         deck.isDragging = true
                         flush()
-                        controller.detachExpandedNote(at: NSEvent.mouseLocation)
+                        controller?.detachExpandedNote(at: NSEvent.mouseLocation)
                     }
                 }
                 .onEnded { _ in
                     guard detaching else { return }
                     detaching = false
                     deck.isDragging = false
-                    controller.finishDetach()
+                    controller?.finishDetach()
                 })
     }
 
@@ -1315,12 +1315,12 @@ struct NoteEditorView: View {
             Spacer(minLength: 8)
             footerButton(L10n.text("action.archive")) {
                 NoteStore.shared.setArchived(id: note.id, true)
-                controller.collapse()
+                controller?.collapse()
             }
             footerButton(L10n.text("action.delete")) {
-                controller.deleteNote(note.id)
+                controller?.deleteNote(note.id)
             }
-            footerButton(L10n.text("action.close")) { controller.collapse() }
+            footerButton(L10n.text("action.close")) { controller?.collapse() }
         }
         .padding(.horizontal, 14)
         .frame(height: Self.footerHeight)
