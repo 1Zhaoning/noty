@@ -22,12 +22,13 @@ struct EditorStyleEngineTests {
         testLongNotePlanningStaysLocal()
         testTextDirectionConfiguration()
         testVerticalTabLabelLayout()
+        testDeckGripLayout()
         testLegacyArchiveDefaultsToAutomaticDirection()
         testTextDirectionDatabaseMigration()
         LocalizationTests.run { check($0, $1) }
         TaskMarkerTests.run { check($0, $1) }
-        CloudSyncTests.run { check($0, $1) }
-        SyncRunnerTests.run { check($0, $1) }
+        NoteDocumentTests.run { check($0, $1) }
+        MarkdownStoreTests.run { check($0, $1) }
         ImageInteractionTests.run { check($0, $1) }
         testCustomNoteTitleBehavior()
         PersistenceTests.run { check($0, $1) }
@@ -147,6 +148,25 @@ struct EditorStyleEngineTests {
               "a squeezed vertical title must end with an ellipsis")
         check(fitted.reduce(0) { $0 + $1.advance } <= DeckGeom.tabGlyphAdvance * 2.5,
               "fitted vertical title must stay within its strip")
+    }
+
+    private static func testDeckGripLayout() {
+        let compact = DeckGeom.layout(panelHeight: 800, count: 4, hasMore: true,
+                                      style: .compact, showsActions: false)
+        let overflow = DeckGeom.layout(panelHeight: 600, count: 40, hasMore: false,
+                                       style: .tabs)
+        let pill = DeckGeom.pillHeight(noteCount: 40)
+        for layout in [compact, overflow] {
+            for top in [-500.0, 45.0, 400.0, 1500.0] {
+                let position = layout.deckPosition(fanTop: top, pillHeight: pill)
+                let restored = layout.fanTop(position: position, pillHeight: pill)
+                check(abs(restored - layout.clampedFanTop(top)) < 0.01,
+                      "saving the grip position must preserve its clamped drop location")
+                check(restored + layout.visibleStackHeight + DeckGeom.gripGap + DeckGeom.gripHeight
+                      <= layout.panelHeight - 12 + 0.01,
+                      "the grip must remain on-screen with an overflowing or compact deck")
+            }
+        }
     }
 
     private struct LegacyStickyNote: Codable {

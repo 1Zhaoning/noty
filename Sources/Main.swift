@@ -6,6 +6,10 @@ enum NotyMain {
     private static let delegate = AppDelegate()
 
     static func main() {
+        if CommandLine.arguments.dropFirst().first == "--mcp" {
+            NotyMCP.run()
+            return
+        }
         let app = NSApplication.shared
         app.delegate = delegate
         app.setActivationPolicy(.accessory)

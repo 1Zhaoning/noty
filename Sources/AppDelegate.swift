@@ -3,6 +3,7 @@ import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var deckManager: DeckManager!
+    private var localNotes: LocalNoteServer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -10,7 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         deckManager = DeckManager()
         restoreAfterLanguageRelaunch()
-        UndoToast.shared.start()
+
+        startLocalNotes()
 
         HotKeys.shared.register(
             newNote: { [weak self] in self?.newNote() },
@@ -18,15 +20,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             archive:  { [weak self] in self?.openArchive() },
             capture:  { QuickCapture.shared.toggle() }
         )
-
-        // Sparkle only schedules its background checks once the controller
-        // exists. Until now nothing touched it before the pill's context menu
-        // was opened, so a user who never right-clicked was never offered an
-        // update however long the app ran.
-        _ = Updater.shared
-
-        // Off unless the user asked for it; reload() is a no-op when it is off.
-        CloudSync.shared.reload()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -35,15 +28,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         HotKeys.shared.unregisterAll()
-    }
-
-    /// Coming back to the Mac is the likeliest moment for the phone's edits to
-    /// be waiting, and the poll may be up to its full interval away.
-    func applicationDidBecomeActive(_ notification: Notification) {
-        CloudSync.shared.syncNow()
+        localNotes = nil
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    private func startLocalNotes(retries: Int = 20) {
+        do {
+            localNotes = try LocalNoteServer { [weak self] request in
+                guard self?.isRelaunching == false else {
+                    throw NoteToolError("Noty is restarting. Try again after it opens.")
+                }
+                return try NoteStore.shared.runTool(request)
+            }
+        } catch let error as POSIXError where error.code == .EAGAIN && retries > 0 {
+            // Language changes start the replacement before the old app exits.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                self?.startLocalNotes(retries: retries - 1)
+            }
+        } catch {
+            NSLog("Noty: could not start local note service: %@", error.localizedDescription)
+        }
+    }
 
     // MARK: Actions
 
@@ -55,9 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func openAllNotes() { LibraryWindow.shared.show(mode: .all) }
     @objc func quickCapture() { QuickCapture.shared.toggle() }
 
-    /// noty:// — the whole automation surface. The text only ever becomes note
-    /// content, never anything executed, so there is nothing here to harden
-    /// beyond ignoring what we do not recognise.
+    /// The noty:// URL scheme is used by Shortcuts and other launchers.
     ///   noty://new?text=…   create a note (no text → open quick capture)
     ///   noty://capture      open the quick capture box
     ///   noty://all          the All Notes window
@@ -148,12 +152,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func exportStickies()  { Transfer.export(.stickies,  notes: NoteStore.shared.notes) }
     @objc func importStickies()  { Transfer.importFiles() }
 
-    @objc func checkForUpdates() { Updater.shared.checkForUpdates() }
-
-    @objc func toggleAutoUpdates() {
-        Updater.shared.automaticallyChecks.toggle()
-    }
-
     @objc func quit() { NSApp.terminate(nil) }
 
     /// Bundle localization is fixed for the lifetime of a process. Launch the
@@ -235,7 +233,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: L10n.text("menu.about"), action: #selector(showAbout), keyEquivalent: "")
-        appMenu.addItem(withTitle: L10n.text("menu.check_for_updates"), action: #selector(checkForUpdates), keyEquivalent: "")
         appMenu.addItem(.separator())
         let newNoteItem = appMenu.addItem(withTitle: L10n.text("menu.new_note"), action: #selector(newNote), keyEquivalent: "n")
         let allNotesItem = appMenu.addItem(withTitle: L10n.text("menu.all_notes"), action: #selector(openAllNotes), keyEquivalent: "a")

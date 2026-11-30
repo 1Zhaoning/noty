@@ -3,9 +3,7 @@
 #
 #   VERSION=1.2.0 ./scripts/make-release-notes.sh [previous-tag]
 #
-# Leaves build/release-notes.md (for the GitHub release page) and
-# build/release-notes.html (for the Sparkle appcast, which takes HTML) behind,
-# and prints the markdown.
+# Writes build/release-notes.md for GitHub Releases and prints the markdown.
 #
 # A pull request belongs to a release when its merge commit is reachable from
 # HEAD but not from the previous tag. Filtering by merge *date* instead looks
@@ -36,7 +34,7 @@ mkdir -p build
 git rev-list "$RANGE" > build/.release-commits
 
 VERSION="$VERSION" REPO="$REPO" PREV="$PREV" python3 - <<'PY'
-import html, json, os, re, subprocess, pathlib
+import json, os, re, subprocess, pathlib
 
 version = os.environ["VERSION"]
 repo    = os.environ["REPO"]
@@ -138,14 +136,13 @@ pulls = merged_pulls()
 thanks = credited()
 issues = closed_issues()
 
-md, items = [], []
+md = []
 if pulls:
     md.append("## Merged pull requests\n")
     for p in pulls:
         who = p["user"]["login"]
         md.append(f"- [#{p['number']}]({p['html_url']}) {p['title']} — "
                   f"[@{who}](https://github.com/{who})")
-        items.append((p["number"], p["html_url"], p["title"], who))
     md.append("")
 else:
     # A hotfix straight to main, or the API was unreachable. The commit subjects
@@ -158,7 +155,6 @@ else:
         md.append("## Changes\n")
         for s in subjects[:40]:
             md.append(f"- {s}")
-            items.append((None, None, s, None))
         md.append("")
 
 if issues:
@@ -185,31 +181,8 @@ if prev:
 markdown = "\n".join(md).strip() + "\n"
 pathlib.Path("build/release-notes.md").write_text(markdown)
 
-# Sparkle renders the appcast description as HTML, not markdown.
-rows = []
-for number, url, title, who in items:
-    title = html.escape(title)
-    if number is None:
-        rows.append(f"<li>{title}</li>")
-    else:
-        rows.append(f'<li><a href="{html.escape(url)}">#{number}</a> {title} '
-                    f'&mdash; @{html.escape(who)}</li>')
-body = f"<p>Noty {html.escape(version)}</p>"
-if rows:
-    body += "<ul>" + "".join(rows) + "</ul>"
-if issues:
-    rows = "".join(
-        f'<li><a href="{html.escape(u)}">#{n}</a> {html.escape(t)} &mdash; requested by @{html.escape(w)}</li>'
-        for n, t, w, u in issues if t)
-    if rows:
-        body += "<p>Answered issues:</p><ul>" + rows + "</ul>"
-if thanks:
-    names = ", ".join(f"@{html.escape(h)}" for h, _ in thanks)
-    body += f"<p>Thanks to {names}.</p>"
-pathlib.Path("build/release-notes.html").write_text(body)
-
 print(markdown)
 PY
 
 rm -f build/.release-commits
-echo "✓ build/release-notes.md and build/release-notes.html → ${VERSION}" >&2
+echo "✓ build/release-notes.md → ${VERSION}" >&2

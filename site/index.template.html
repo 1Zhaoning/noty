@@ -234,7 +234,7 @@ footer a{text-decoration-color:var(--rule)}
           <a class="btn" href="https://github.com/aimen08/noty/releases/latest/download/Noty.dmg">Download for macOS</a>
           <a class="btn ghost" href="https://github.com/aimen08/noty">Source on GitHub</a>
         </div>
-        <p class="fineprint">macOS 15 or later · Apple silicon · 1.6&nbsp;MB · updates itself · ad-hoc signed, so right-click&nbsp;→&nbsp;Open the first time</p>
+        <p class="fineprint">macOS 15 or later · Apple silicon · 1.6&nbsp;MB · ad-hoc signed, so right-click&nbsp;→&nbsp;Open the first time</p>
       </div>
       <div class="demo settle"><video src="{{VIDEO}}" autoplay loop muted playsinline aria-label="The deck fans out from the screen edge, a checklist is pulled open, two tasks are ticked off, and the note is dismissed by clicking away."></video></div>
     </div>
@@ -281,7 +281,7 @@ footer a{text-decoration-color:var(--rule)}
       </div>
       <div class="note settle" style="--paper:var(--p-rose);--pen:var(--i-rose);--tilt:1.5deg">
         <h3>Archived, not deleted</h3>
-        <p>Archiving pulls a note out of the deck but keeps it. Deleting gives you ten seconds to change your mind.</p>
+        <p>Archiving pulls a note out of the deck but keeps it. Noty asks for confirmation before deleting a note.</p>
       </div>
       <div class="note settle" style="--paper:var(--p-sky);--pen:var(--i-sky);--tilt:1.5deg">
         <h3>One deck per display</h3>
@@ -317,7 +317,6 @@ footer a{text-decoration-color:var(--rule)}
         <li><b>Note bodies are encrypted.</b> AES-GCM via CryptoKit, 256-bit. Titles, colours and dates stay readable so lists render without unsealing every row.</li>
         <li><b>A plain SQLite file.</b> In <b>~/Library/Application&nbsp;Support/Noty/</b> — yours to inspect, back up or delete.</li>
         <li><b>No permissions asked.</b> Global shortcuts go through the system hotkey API, which needs no Accessibility access.</li>
-        <li><b>One request, ever.</b> The updater fetches a public XML file to see whether a newer version exists. Switch off <b>Check automatically</b> and it never fires again.</li>
       </ul>
       <div>
         <p class="hand" style="margin-bottom:14px">don't take my word for it —</p>
@@ -351,7 +350,7 @@ strings ~/Library/Application\ Support/Noty/notes.db \
         <div class="keyrow"><kbd>⌘.</kbd><span>Cycle its colour</span></div>
       <div class="keyrow"><kbd>⇧⌘A</kbd><span>Archive this note</span></div>
       <div class="keyrow"><kbd>⌘P</kbd><span>Pin it open</span></div>
-        <div class="keyrow"><kbd>⌘⌫</kbd><span>Delete, with ten seconds to undo</span></div>
+        <div class="keyrow"><kbd>⌘⌫</kbd><span>Ask to confirm deletion</span></div>
         <div class="keyrow"><kbd>⌃+ ⌃-</kbd><span>Bigger and smaller note text</span></div>
       </div>
       <div>
@@ -362,7 +361,6 @@ strings ~/Library/Application\ Support/Noty/notes.db \
         <pre style="margin-top:26px">git clone https://github.com/aimen08/noty
 cd noty
 
-./scripts/fetch-sparkle.sh  <span class="c"># once</span>
 ./build.sh                  <span class="c"># → build/Noty.app</span>
 open build/Noty.app</pre>
       </div>

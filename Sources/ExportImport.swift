@@ -246,6 +246,9 @@ enum Transfer {
                                 directory: URL, used: inout Set<String>) throws -> URL {
         let existing = try FileManager.default.contentsOfDirectory(atPath: directory.path)
         used.formUnion(existing.map { $0.precomposedStringWithCanonicalMapping.lowercased() })
+        let temporaryFile = directory.appendingPathComponent(".noty-write-\(UUID().uuidString)")
+        try Data(text.utf8).write(to: temporaryFile, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: temporaryFile) }
         var suffix = 1
         while true {
             let name = (suffix == 1 ? base : "\(base)-\(suffix)") + "." + ext
@@ -254,7 +257,7 @@ enum Transfer {
             guard !used.contains(folded) else { continue }
             let url = directory.appendingPathComponent(name)
             do {
-                try Data(text.utf8).write(to: url, options: .withoutOverwriting)
+                try FileManager.default.moveItem(at: temporaryFile, to: url)
                 used.insert(folded)
                 return url
             } catch let error as NSError {

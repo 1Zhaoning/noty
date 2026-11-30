@@ -1,8 +1,8 @@
 name: Release
 
 on:
-  # Merging dev into main is the release button. Documentation, the site and the
-  # appcast the job writes back never cut a release on their own.
+  # Merging dev into main is the release button. Documentation and site changes
+  # never cut a release on their own.
   #
   # One `push` block cannot filter paths for branches without filtering them for
   # tags too, and the path filter is the whole point — a README push to main must
@@ -16,8 +16,6 @@ on:
       # door. The changed release.yml still takes effect on the next real
       # release, since a push-triggered run uses the file from the pushed merge.
       - '.github/**'
-      - 'appcast.xml'
-      - 'appcast-intel.xml'
       - 'site/**'
       - 'media/**'
       - 'screenshots/**'
@@ -93,7 +91,6 @@ jobs:
           {
             echo "version=$VERSION"
             echo "tag=v$VERSION"
-            # a monotonic build number Sparkle can compare
             echo "build=$(git rev-list --count HEAD)"
           } >> "$GITHUB_OUTPUT"
           echo "releasing ${VERSION}"
@@ -105,14 +102,7 @@ jobs:
           VERSION: ${{ steps.v.outputs.version }}
         run: ./scripts/make-release-notes.sh
 
-      - name: Fetch Sparkle
-        if: steps.v.outputs.skip != 'true'
-        run: ./scripts/fetch-sparkle.sh
-
-      # One DMG per architecture: a universal binary cost a third of the
-      # download for a slice each Mac ignores. Apple Silicon keeps the original
-      # names and feed; Intel gets -intel and its own appcast, which the
-      # x86_64-only build points its SUFeedURL at.
+      # One DMG per architecture keeps each download smaller.
       - name: Build and package both architectures
         if: steps.v.outputs.skip != 'true'
         env:
@@ -128,41 +118,11 @@ jobs:
 
           BUILD_ARCHS=x86_64 ./build.sh release
           lipo -info build/Noty.app/Contents/MacOS/Noty | grep -q x86_64
-          /usr/libexec/PlistBuddy -c "Print :SUFeedURL" build/Noty.app/Contents/Info.plist | grep -q appcast-intel
           codesign --verify --deep --strict build/Noty.app
           DMG_SUFFIX=-intel ./scripts/make-dmg.sh "$VERSION"
 
           hdiutil imageinfo "build/Noty-${VERSION}.dmg" >/dev/null
           hdiutil imageinfo "build/Noty-${VERSION}-intel.dmg" >/dev/null
-
-      - name: Sign the update and write the appcast
-        if: steps.v.outputs.skip != 'true'
-        env:
-          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-          VERSION: ${{ steps.v.outputs.version }}
-          BUILD: ${{ steps.v.outputs.build }}
-          TAG: ${{ steps.v.outputs.tag }}
-        run: |
-          if [ -z "$SPARKLE_PRIVATE_KEY" ]; then
-            echo "::error::SPARKLE_PRIVATE_KEY secret is not set — updates cannot be signed."
-            exit 1
-          fi
-          KEYFILE="$(mktemp)"
-          printf '%s' "$SPARKLE_PRIVATE_KEY" > "$KEYFILE"
-          echo "key bytes: $(wc -c < "$KEYFILE")"
-          test -x ./Sparkle/bin/sign_update
-          NOTES="$(cat build/release-notes.html)" \
-          ./scripts/make-appcast.sh \
-            "build/Noty-${VERSION}.dmg" \
-            "$KEYFILE" \
-            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/Noty.dmg"
-          NOTES="$(cat build/release-notes.html)" \
-          OUT=appcast-intel.xml \
-          ./scripts/make-appcast.sh \
-            "build/Noty-${VERSION}-intel.dmg" \
-            "$KEYFILE" \
-            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/Noty-intel.dmg"
-          rm -f "$KEYFILE"
 
       - name: Publish the release
         if: steps.v.outputs.skip != 'true'
@@ -172,10 +132,7 @@ jobs:
           TAG: ${{ steps.v.outputs.tag }}
         run: |
           V="$VERSION"
-          # One asset per architecture. The stable names serve both needs at
-          # once: the website's /latest/ link never changes, and the appcast's
-          # URL is already versioned by the tag in its path — shipping a
-          # versioned filename as well just doubled every release page.
+          # Stable asset names keep the website's /latest/ links usable.
           mv "build/Noty-${V}.dmg" build/Noty.dmg
           mv "build/Noty-${V}-intel.dmg" build/Noty-intel.dmg
           # --target pins the tag to the commit this job built, not to whatever
@@ -188,30 +145,3 @@ jobs:
             --latest || \
           gh release upload "$TAG" \
             build/Noty.dmg build/Noty-intel.dmg --clobber
-
-      - name: Commit the appcast so Sparkle can see the update
-        if: steps.v.outputs.skip != 'true'
-        env:
-          VERSION: ${{ steps.v.outputs.version }}
-        run: |
-          git config user.name  "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add appcast.xml appcast-intel.xml
-          if git diff --cached --quiet; then
-            echo "appcast unchanged"
-            exit 0
-          fi
-          git commit -m "Release ${VERSION}: update appcast"
-          # main can move between this job's checkout and its push — a docs commit
-          # is enough to lose the race, and the release then ships without a feed.
-          for attempt in 1 2 3 4 5; do
-            if git push origin HEAD:main; then
-              echo "appcast published on attempt $attempt"
-              exit 0
-            fi
-            echo "push rejected, rebasing and retrying"
-            git pull --rebase origin main
-            sleep 3
-          done
-          echo "::error::could not publish the appcast after 5 attempts"
-          exit 1

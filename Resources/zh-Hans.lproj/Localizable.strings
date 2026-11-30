@@ -1,13 +1,13 @@
 "about.body" = "停靠在屏幕边缘的便笺。\n\n⌥⌘N  新建便笺      ⌥⌘A  所有便笺      ⌥⌘L  归档\n在便笺中 — Esc 关闭，⌘F 查找，⌘. 切换颜色，⌘⌫ 删除。\n\n便笺保存在本机的 SQLite 数据库中，正文使用 AES-GCM 加密。便笺绝不会离开这台 Mac；应用唯一的网络请求是更新检查，并且可以关闭。";
 
 "action.archive" = "归档";
+"action.cancel" = "取消";
 "action.close" = "关闭";
 "action.cycle_colour" = "切换颜色";
 "action.delete" = "删除";
 "action.find" = "查找";
 "action.pin" = "固定";
 "action.restore" = "恢复";
-"action.undo" = "撤销";
 "action.unpin" = "取消固定";
 
 "capture.hint" = "↩ 保存    ⇧↩ 换行    esc 取消";
@@ -26,6 +26,9 @@
 
 "deck_style.colour_chips" = "颜色标签";
 "deck_style.labelled_tabs" = "文字标签";
+
+"delete.confirm_message" = "「%@」将被永久删除。";
+"delete.confirm_title" = "确定删除这张便笺吗？";
 
 "direction.auto_short" = "自动";
 "direction.automatic" = "自动";
@@ -62,6 +65,7 @@
 
 "help.cycle_colour" = "切换颜色  ⌘.";
 "help.find" = "查找  ⌘F";
+"help.move_deck" = "拖动以移动便笺栏";
 "help.new_note" = "新建便笺  ⌥⌘N";
 "help.pick_colour" = "切换颜色 · 右键点按可选取";
 "help.pin" = "固定并保持打开  ⌘P";
@@ -96,8 +100,6 @@
 "menu.all_notes" = "所有便笺";
 "menu.archive" = "归档";
 "menu.bigger_text" = "放大文本";
-"menu.check_automatically" = "自动检查";
-"menu.check_for_updates" = "检查更新…";
 "menu.copy" = "拷贝";
 "menu.cut" = "剪切";
 "menu.deck_size" = "便笺栏大小";
@@ -175,26 +177,16 @@
 "settings.shortcuts.in_note" = "在打开的便笺中";
 "settings.shortcuts.tab" = "快捷键";
 
-"settings.sync.caption" = "将便签镜像到 iCloud 云盘，以便在 iPhone 和 iPad 上阅读与编辑。";
-"settings.sync.enable" = "通过 iCloud 云盘同步便签";
-"settings.sync.enable_help" = "同步的便签会以纯文本 Markdown 文件写入 iCloud 云盘，它们将离开加密数据库——任何能访问你 iCloud 账户的人都能读取。无论是否开启，这台 Mac 上的数据库始终保持加密。";
-"settings.sync.folder" = "文件夹";
-"settings.sync.reveal" = "在访达中显示";
-"settings.sync.status" = "状态";
-"settings.sync.status_last" = "上次同步于 %@";
-"settings.sync.status_never" = "等待首次同步";
-"settings.sync.status_off" = "已关闭";
-"settings.sync.status_unavailable" = "iCloud 云盘不可用";
-"settings.sync.sync_now" = "立即同步";
-"settings.sync.tab" = "同步";
-"settings.sync.unavailable_help" = "请在“系统设置”中登录 iCloud 并开启 iCloud 云盘。";
-"settings.updates.automatic" = "自动检查更新";
-"settings.updates.caption" = "Noty 会获取一个文件，用于检查是否有新版本。";
-"settings.updates.check_now" = "现在检查";
-"settings.updates.privacy" = "获取 appcast.xml 是 Noty 唯一的网络请求；无需账户，没有分析统计，也不会有任何便笺内容离开这台 Mac。每个更新都会使用应用内的 EdDSA 公钥进行验证；由其他密钥签名的更新将被拒绝。";
-"settings.updates.tab" = "更新";
-"settings.updates.this_copy" = "当前版本";
-"settings.updates.version" = "Noty %1$@  （内部版本 %2$@）";
+"settings.storage.caption" = "选择保存便笺的文件夹，每张便笺保存为一个 Markdown 文件。";
+"settings.storage.choose" = "选择文件夹…";
+"settings.storage.choose_failed" = "Noty 无法使用此文件夹";
+"settings.storage.conflict" = "“%@”含有某张便笺的不同版本。请选择其他文件夹，或先移走这个文件。";
+"settings.storage.default" = "应用内存储";
+"settings.storage.file_changed" = "“%@”已在磁盘上更改。可以选择其他文件夹保存当前编辑，或重新打开 Noty 读取该文件。";
+"settings.storage.folder" = "文件夹";
+"settings.storage.help" = "选择新文件夹时会复制现有便笺。Markdown 文件为明文。";
+"settings.storage.open" = "在访达中打开";
+"settings.storage.tab" = "本地存储";
 "settings.window_title" = "Noty 设置";
 
 "shortcut.all_notes" = "所有便笺";
@@ -213,16 +205,7 @@
 "size.medium" = "中";
 "size.small" = "小";
 
-"undo.note_deleted" = "便笺已删除";
-
-"updates.install_sparkle" = "请运行 ./scripts/fetch-sparkle.sh 并重新构建，以加入更新程序。";
-"updates.last_checked" = "上次检查于 %@。";
-"updates.no_sparkle_status" = "此构建未包含 Sparkle 框架，因此无法自行更新。";
-"updates.not_checked" = "尚未检查。";
-"updates.unavailable_body" = "此 Noty 构建未包含 Sparkle 框架。请运行 ./scripts/fetch-sparkle.sh 并重新构建，以启用自动更新。";
-"updates.unavailable_title" = "此构建无法使用更新功能";
-
-"welcome.note_body" = "欢迎使用 Noty\n\n便笺停靠在屏幕边缘。将指针移到右侧边缘，便笺栏就会展开。\n\n⌥⌘N  新建便笺\n⌥⌘A  所有便笺\n⌥⌘L  归档\n\n在便笺中：Esc 关闭，⌘F 查找，⌘. 切换颜色，⌘⌫ 删除后可在十秒内撤销。";
+"welcome.note_body" = "欢迎使用 Noty\n\n便笺停靠在屏幕边缘。将指针移到右侧边缘，便笺栏就会展开。\n\n⌥⌘N  新建便笺\n⌥⌘A  所有便笺\n⌥⌘L  归档\n\n在便笺中：Esc 关闭，⌘F 查找，⌘. 切换颜色，⌘⌫ 弹出删除确认。";
 
 "width.narrow" = "窄";
 "width.standard" = "标准";

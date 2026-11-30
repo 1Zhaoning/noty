@@ -3,9 +3,15 @@ import SQLite3
 
 private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
+protocol NotePersistence {
+    func load() throws -> [Note]
+    func upsert(_ note: Note) throws
+    func delete(id: String) throws
+}
+
 /// SQLite-backed note storage. Bodies are AES-GCM sealed; title/colour/dates stay
 /// plaintext so lists can render without unsealing every row.
-final class Store {
+final class Store: NotePersistence {
     private var db: OpaquePointer?
 
     private var cipher: Crypto!

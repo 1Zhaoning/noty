@@ -58,6 +58,24 @@ default; notes still open, close and idle away exactly as before.
 
 ## Automation
 
+### Codex MCP
+
+The installed macOS app includes a local STDIO MCP server. Register it with
+Codex using the installed app executable:
+
+```sh
+codex mcp add noty -- /Applications/Noty.app/Contents/MacOS/Noty --mcp
+```
+
+Tools can find notes by title or text, read their Markdown, create a note,
+append to the latest body, or edit a title or body by ID. Use the revision
+returned by `get_note` when calling `update_note`; if the note changed in the
+meantime, read it again before making the edit. Writes use Noty's active storage
+and update the running app. The helper contacts the app over a local Unix socket
+for the same macOS user.
+
+### URL scheme
+
 Noty registers the `noty://` URL scheme, so Shortcuts, Raycast, Alfred or a
 terminal can talk to it:
 
@@ -91,7 +109,7 @@ Inside a note:
 | `⌘F` | find in note |
 | `⌘.` | cycle its colour |
 | `⌘T` | turn the current line into a task, or strip the checkbox off |
-| `⌘⌫` | delete, with ten seconds to undo |
+| `⌘⌫` | ask to confirm deletion |
 | `⇧⌘A` | archive the note you are looking at |
 | — | every shortcut here can be rebound in Settings |
 | `⌘P` | pin the note so it stays open |
@@ -149,19 +167,19 @@ export archives carry them as base64, so a round-trip keeps every picture.
   forced left-to-right or right-to-left from the direction menu in its header.
   The choice also applies in the All Notes editor and survives archive exports.
 - **Multi-display & relocation** — show the deck on all displays, only the main
-  screen, or a specific monitor. Hold `⌥ Option` and drag the pill to dock it to
-  any edge, height, or display. Displays are tracked by `CGDirectDisplayID`, so
+  screen, or a specific monitor. Hover below the deck and drag the dotted handle
+  to reposition it on the screen. Hold `⌥ Option` and drag the pill to move it
+  between displays. Displays are tracked by `CGDirectDisplayID`, so
   hot-plugging rebuilds the decks with graceful fallback.
 - **Over full-screen apps** — right-click the pill → *Show over full-screen apps*.
   This raises the panel to `.statusBar` level; `.floating` alone does not draw
   over a full-screen space.
 - **Autosave** 250 ms after you stop typing, and again on close.
 - **Settings** (`⌘,`, the cog under the deck's `+`, or right-click the pill) —
-  five tabs. *Shortcuts* rebinds all twelve. *Deck* covers style, size, which
+  four tabs. *Shortcuts* rebinds all twelve. *Deck* covers style, size, which
   display carries it, the edge, how far from it the pointer wakes the deck, and
   whether the tabs stay out. *Notes* has the face, text size, note size and
-  Markdown. *Sync* mirrors notes into iCloud Drive (off by default). *Updates*
-  shows the version, when it last checked, and checks now.
+  Markdown. *Local Storage* lets you choose a folder for Markdown files.
   Everything applies immediately.
 - **Open on hover.** Off by default: turn it on and resting the pointer on a tab
   opens that note without a click.
@@ -203,63 +221,22 @@ export archives carry them as base64, so a round-trip keeps every picture.
   a single document, or a `.stickies` archive that preserves colours, archived
   state and dates. **Import** reads `.stickies` back, and will also take loose
   `.md` / `.txt` files.
-- **Sync to iPhone and iPad through iCloud Drive.** Settings → Sync. Each note
-  becomes one Markdown file in iCloud Drive with a small header carrying its
-  colour, dates and identity; open the folder in Files on the phone and edit
-  them in any Markdown editor. Edits travel both ways, new files written on the
-  phone become notes, and deletions propagate. When both sides changed the newer
-  edit wins and the other version is kept in `Noty/Conflicts/`, never discarded.
+- **Local Markdown storage** — Settings → Local Storage. Choose a folder to
+  save each note in a separate Markdown file. Noty copies the current notes into
+  the folder when you select it and opens those files the next time it starts.
 - Right-click the pill for the full menu: new note, windows, edge side, launch at
   login, export, import, quit.
 
-### On the phone
-
-Reading needs nothing: tap a file in **Files** and Quick Look renders the
-Markdown. Editing needs an editor that writes **in place**, because sync reads
-the file's own modification date to notice a change. [Taio][taio] is free and a
-good starting point; [Runestone][runestone] (free), [Textastic][textastic] and
-Obsidian (*Open folder as vault* → `iCloud Drive/Noty`) all edit in place too.
-
-Avoid anything that takes a *copy* through an "Open in…" share sheet. Saving
-then leaves a second file carrying the same `noty-id`, which is not what you
-meant and not something Noty can make sense of. Opening the file from the
-editor's own Files browser avoids this.
-
-To write a note on the phone, make an ordinary `.md` file in the `Noty` folder —
-no header, one line of text is enough. The Mac picks it up on its next pass,
-generates an id, writes the header back, and the note joins the deck under the
-filename you chose, titled by its first line. Tasks written as `- [ ]` / `- [x]`
-become `☐` / `☑` on the deck and come back as Markdown. A first line of `---` is
-safe; it is not mistaken for a header.
-
-Two things worth knowing. The sync engine lives in the Mac app, so a file
-written on the phone is picked up when the Mac is running, or next time it
-starts. And `Noty/Conflicts/` is an archive of versions that lost a conflict —
-it is there to be read and pruned by hand, and never syncs back.
-
-[taio]: https://taio.app
-[runestone]: https://runestone.app
-[textastic]: https://www.textasticapp.com
-
 ## Your notes stay on your Mac
 
-- Local SQLite database in `~/Library/Application Support/Noty/`.
-- **Note bodies are encrypted with AES-GCM** (CryptoKit, 256-bit). Titles,
+- Built-in storage uses SQLite in `~/Library/Application Support/Noty/`.
+- **SQLite note bodies are encrypted with AES-GCM** (CryptoKit, 256-bit). Titles,
   colours and timestamps stay in plaintext so lists render without unsealing
   every row.
 - No account, no server, no analytics, no telemetry, no tracking SDKs.
-- **One network request, ever:** Sparkle fetches the appcast to see whether a
-  newer version exists. Nothing about your notes is sent — it is a plain GET of
-  a public XML file. Turn it off with *Check automatically* in the pill's menu,
-  and it never fires again.
-- **iCloud sync is off until you switch it on.** With it off, none of the above
-  changes: nothing is written outside `~/Library/Application Support/Noty/`.
-  Switched on (Settings → Sync), Noty mirrors each note into
-  `~/Library/Mobile Documents/com~apple~CloudDocs/Noty/` as a plain Markdown
-  file so it can be read on an iPhone or iPad. **Those files are not encrypted** —
-  they cannot be, or nothing on the phone could open them. The SQLite database on
-  this Mac stays AES-GCM encrypted either way. It uses the iCloud Drive folder
-  macOS already syncs; there is no Noty server, no account and no third party.
+- Markdown storage is opt-in. The selected folder holds plain-text notes with
+  their identity, dates, colour and state in front matter. Image attachments
+  remain in Noty’s application-support folder on this Mac.
 - No Accessibility permission, no Screen Recording, no system permissions.
 
 Verify it yourself:
@@ -273,13 +250,10 @@ strings ~/Library/Application\ Support/Noty/notes.db | grep "some text from a no
 
 Requires the Swift toolchain from Command Line Tools (**Xcode is not needed**)
 and macOS 15+. A local release build produces a universal app; releases ship
-one DMG per architecture instead — `Noty.dmg` for Apple Silicon and
-`Noty-intel.dmg` for Intel, each a third smaller than a universal image, with
-its own Sparkle feed (`appcast.xml` / `appcast-intel.xml`) baked into the build
-so updates stay on the right architecture.
+one DMG per architecture: `Noty.dmg` for Apple Silicon and
+`Noty-intel.dmg` for Intel.
 
 ```sh
-./scripts/fetch-sparkle.sh   # once — pulls the Sparkle binary framework
 ./build.sh                   # release build → build/Noty.app
 ./build.sh debug             # fast, unoptimised
 ./build.sh release run       # build, then relaunch
@@ -289,10 +263,8 @@ open build/Noty.app
 
 `build.sh` drives `swiftc` directly over `Sources/*.swift` for both supported
 architectures, combines the resulting binaries with `lipo`, assembles the
-`.app` bundle around `Info.plist`, embeds Sparkle, and signs it.
-
-Sparkle is optional. Without `Sparkle/Sparkle.framework` the app still builds —
-`Updater.swift` compiles to a stub and the update menu says so.
+`.app` bundle around `Info.plist`, and signs it. Set `CODESIGN_IDENTITY` to
+use a Developer ID for signing.
 
 ### Branches
 
@@ -307,9 +279,8 @@ git checkout main && git merge --no-ff dev -m "release: 1.2.0"
 git push origin main
 ```
 
-That fires `.github/workflows/release.yml`, which builds the app, packages a
-DMG, signs it with the EdDSA key, writes `appcast.xml`, publishes a GitHub
-Release and commits the appcast so installed copies can see the update.
+That fires `.github/workflows/release.yml`, which builds the app, packages
+both DMGs, and publishes them on GitHub Releases.
 
 The version comes from **`release: X.Y.Z`** anywhere in the merge commit
 message. Leave it out and the patch is bumped from the newest tag, which is
@@ -320,8 +291,7 @@ Release notes are written by `scripts/make-release-notes.sh` from the pull
 requests the release actually contains — matched by whether their merge commit
 is reachable, not by date, since work merged into `dev` sits unreleased until
 `dev` lands. Every one of them is listed with a link and its author, on the
-release page and in the Sparkle update dialog. Run it yourself to see what the
-next release will say:
+release page. Preview the release notes locally:
 
 ```sh
 VERSION=1.2.0 ./scripts/make-release-notes.sh
@@ -335,25 +305,15 @@ commit that takes it, which the same script turns into a **Thanks** section:
 Thanks-to: @handle — what it was for
 ```
 
-Documentation, the site, the media and the appcast are excluded from the
+Documentation, the site and the media are excluded from the
 trigger, so a README push to `main` never cuts a release. `workflow_dispatch`
 with a version is the manual escape hatch.
-
-It needs one repository secret, **`SPARKLE_PRIVATE_KEY`** — the contents of the
-key `scripts/fetch-sparkle.sh`'s toolchain generated. The matching public key is
-already in `Info.plist` as `SUPublicEDKey`; an update signed by any other key is
-refused by the installed app.
 
 To build a DMG by hand:
 
 ```sh
 ./build.sh release && ./scripts/make-dmg.sh 1.0.1
 ```
-
-**Signing note.** Sparkle ships signed by its own team, and dyld refuses to load
-a framework whose Team ID differs from the process — so `build.sh` re-signs the
-framework (innermost bundle first) with the same identity as the app. Set
-`CODESIGN_IDENTITY` to use a Developer ID instead of an ad-hoc signature.
 
 ## Layout
 
@@ -373,12 +333,8 @@ Sources/
   LibraryWindow.swift   All Notes / Archive
   ExportImport.swift    md / txt / single file / .stickies
   NoteDocument.swift    the front-matter markdown form of a note
-  CloudFolder.swift     the iCloud Drive folder: paths, names, coordinated I/O
-  CloudSyncIndex.swift  what the last sync pass saw
-  SyncPlan.swift        pure decision table: notes + files + index → actions
-  CloudSync.swift       runs the actions, schedules the passes
+  MarkdownStore.swift   reads and writes the selected Markdown folder
   ImageStore.swift      on-disk image files, noty-img:// token helpers
-  UndoToast.swift       the ten-second undo after a delete
 ```
 
 Four details worth knowing if you touch the deck:
@@ -401,11 +357,6 @@ Set `NOTY_DEBUG_DECK=1` in the environment to trace deck state transitions on st
 - **Not sandboxed**, so data lives in `~/Library/Application Support/Noty/`
   rather than `~/Library/Containers/`. Sandboxing needs a provisioning profile,
   which needs Xcode and a developer account.
-- Sync goes through the iCloud Drive **folder**, not CloudKit. CloudKit needs the
-  `com.apple.developer.icloud-container-identifiers` entitlement, which needs a
-  provisioning profile, which needs Xcode and a paid developer account — the same
-  wall that keeps the app unsandboxed. The folder is a plain path any
-  non-sandboxed app may use, and macOS syncs it.
 - The AES key is a `0600` file beside the database. The Keychain is the right
   home for it in a distributed build, but an ad-hoc signature changes on every
   rebuild, which makes the Keychain re-prompt or deny each time.
@@ -420,9 +371,3 @@ Set `NOTY_DEBUG_DECK=1` in the environment to trace deck state transitions on st
 
 MIT — see [LICENSE](LICENSE). Do what you like with it; keep the copyright
 notice.
-
-Noty bundles [Sparkle](https://github.com/sparkle-project/Sparkle) (also MIT)
-for updates. Its notice is reproduced in
-[licenses/THIRD-PARTY.txt](licenses/THIRD-PARTY.txt) and copied into
-`Noty.app/Contents/Resources/`, so it travels with every DMG as its licence
-requires.

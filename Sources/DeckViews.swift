@@ -1,4 +1,5 @@
 import SwiftUI
+import Darwin
 
 // MARK: - Root
 
@@ -15,6 +16,7 @@ struct DeckRootView: View {
     }
     private var hiddenCount: Int { max(0, store.active.count - Settings.fanLimit) }
     private var showsMoreTab: Bool { !deck.showAll && hiddenCount > 0 }
+    private var pillHeight: CGFloat { DeckGeom.pillHeight(noteCount: max(1, store.active.count)) }
     /// An empty deck still draws one tab, so the stack is never zero-height.
     private var itemCount: Int { max(1, visible.count) }
 
@@ -45,8 +47,8 @@ struct DeckRootView: View {
                 if deck.fanVisible || h > lay.stackHeight {
                     FanColumn(deck: deck, controller: controller,
                               notes: visible, hiddenCount: showsMoreTab ? hiddenCount : 0,
-                              layout: lay, onRight: onRight)
-                        .padding(.top, fanTop(lay, panelHeight: h))
+                              layout: lay, onRight: onRight, pillHeight: pillHeight)
+                        .padding(.top, lay.clampedFanTop(fanTop(lay) + (deck.fanDragOffset ?? 0)))
                 }
 
                 PillView(notes: store.active)
@@ -60,9 +62,9 @@ struct DeckRootView: View {
                 if let id = deck.state.expandedID, let note = store.note(id: id) {
                     NoteEditorView(note: note, deck: deck, controller: controller, onRight: onRight)
                         .padding(.top, editorTop(lay, id: id))
-                        .transition(.modifier(
+                        .transition(.asymmetric(insertion: .identity, removal: .modifier(
                             active: NotePull(hidden: true, onRight: onRight),
-                            identity: NotePull(hidden: false, onRight: onRight)))
+                            identity: NotePull(hidden: false, onRight: onRight))))
                         .id(id)
                 }
             }
@@ -82,19 +84,14 @@ struct DeckRootView: View {
     /// screen position the resting panel occupies, so the pill does not move as the
     /// panel grows around it or shrinks back to it.
     private func pillTop(panelHeight h: CGFloat) -> CGFloat {
-        let pillH = DeckGeom.pillHeight(noteCount: max(1, store.active.count))
-        let span = max(0, h - pillH)
+        let span = max(0, h - pillHeight)
         // Complement of the rounded offset the resting panel origin uses, so
         // the pill occupies the very pixels the shrunk panel will occupy.
-        return span - (span * Settings.deckYRatio).rounded()
+        return span - (span * deck.yPosition).rounded()
     }
 
-    private func fanTop(_ lay: DeckLayout, panelHeight h: CGFloat) -> CGFloat {
-        let pillH = DeckGeom.pillHeight(noteCount: max(1, store.active.count))
-        let availableH = max(1, h - pillH)
-        let pillCenter = (1.0 - Settings.deckYRatio) * availableH + pillH / 2
-        let ideal = pillCenter - lay.stackHeight / 2
-        return min(max(12, ideal), max(12, h - lay.stackHeight - 12))
+    private func fanTop(_ lay: DeckLayout) -> CGFloat {
+        return lay.fanTop(position: deck.yPosition, pillHeight: pillHeight)
     }
 
     /// Keep the open note level with its own tab, without letting it run off-screen.
@@ -102,13 +99,17 @@ struct DeckRootView: View {
         if let top = deck.openedTop { return top }
         let idx = visible.firstIndex { $0.id == id } ?? 0
         let h = deck.openedHeight
-        let fTop = fanTop(lay, panelHeight: lay.panelHeight)
+        let fTop = fanTop(lay)
         let strip = idx == lay.count - 1 ? lay.itemHeight : lay.pitch
         let stripCenter = fTop + CGFloat(idx) * lay.pitch + strip / 2
         let ideal = stripCenter - h / 2
         let lowest = max(10, lay.panelHeight - h - 10)
         let resolved = min(max(10, ideal), lowest)
-        DispatchQueue.main.async { deck.openedTop = resolved }
+        DispatchQueue.main.async {
+            if deck.state.expandedID == id && deck.openedTop == nil {
+                deck.openedTop = resolved
+            }
+        }
         return resolved
     }
 }
@@ -156,8 +157,10 @@ struct FanColumn: View {
     let hiddenCount: Int
     let layout: DeckLayout
     let onRight: Bool
+    let pillHeight: CGFloat
 
     @State private var appeared = false
+    @State private var hoveredNoteID: String?
     @State private var hoverWork: DispatchWorkItem?
     @State private var previewWork: DispatchWorkItem?
     @State private var previewNoteID: String?
@@ -166,6 +169,11 @@ struct FanColumn: View {
 
     private var isRevealed: Bool {
         deck.state != .rest && appeared
+    }
+
+    private var gripWidth: CGFloat {
+        guard !notes.isEmpty, hiddenCount == 0 else { return DeckGeom.tabWidth }
+        return DeckGeom.visibleTabWidth(style: deck.style, height: layout.itemHeight)
     }
 
     private var activePreviewNote: Note? {
@@ -180,18 +188,25 @@ struct FanColumn: View {
 
     var body: some View {
         ZStack(alignment: onRight ? .topTrailing : .topLeading) {
-            Group {
-                if deck.showAll && layout.overflows {
-                    ScrollView(.vertical, showsIndicators: false) {
-                        stack.padding(.vertical, 4)
+            VStack(alignment: onRight ? .trailing : .leading, spacing: 0) {
+                Group {
+                    if layout.overflows {
+                        ScrollView(.vertical, showsIndicators: false) {
+                            stack.padding(.vertical, 4)
+                        }
+                        .frame(height: layout.cap)
+                        .scrollClipDisabled()
+                    } else {
+                        stack
                     }
-                    .frame(height: layout.cap)
-                    .scrollClipDisabled()
-                } else {
-                    stack
                 }
+                .overlay(alignment: onRight ? .trailing : .leading) { spine }
+
+                DeckMoveGrip(width: gripWidth, onRight: onRight, isVisible: isRevealed && deck.state == .fan,
+                             onMove: moveFan, onDrop: finishFanMove, onCancel: controller.cancelFanMove)
+                    .opacity(isRevealed && deck.state == .fan ? 1 : 0)
+                    .allowsHitTesting(isRevealed && deck.state == .fan)
             }
-            .overlay(alignment: onRight ? .trailing : .leading) { spine }
 
             if let previewNote = activePreviewNote {
                 NotePreviewCard(note: previewNote, onRight: onRight, onHoverChanged: { inside in
@@ -217,16 +232,38 @@ struct FanColumn: View {
         }
         .onChange(of: deck.revealTick) { _, _ in
             appeared = false
+            hoveredNoteID = nil
             previewNoteID = nil
             DispatchQueue.main.async { appeared = true }
         }
         .onChange(of: deck.state) { _, newState in
+            if newState != .fan {
+                hoveredNoteID = nil
+                controller.cancelFanMove()
+            }
             if newState == .rest {
                 appeared = false
                 previewNoteID = nil
+                cancelHoverOpen()
                 cancelHoverPreview()
             }
         }
+    }
+
+    private func moveFan(_ offset: CGFloat) {
+        if deck.fanDragOffset == nil {
+            hoveredNoteID = nil
+            previewNoteID = nil
+            cancelHoverOpen()
+            cancelHoverPreview()
+        }
+        controller.moveFan(by: offset)
+    }
+
+    private func finishFanMove(_ offset: CGFloat) {
+        let start = layout.fanTop(position: deck.yPosition, pillHeight: pillHeight)
+        let position = layout.deckPosition(fanTop: start + offset, pillHeight: pillHeight)
+        controller.finishFanMove(position: position)
     }
 
     /// The lap comes from negative stack spacing — real layout, so hit areas follow
@@ -249,6 +286,7 @@ struct FanColumn: View {
                     if deck.style == .compact {
                         ChipTab(note: note,
                                 isOpen: deck.state.expandedID == note.id,
+                                hovering: hoveredNoteID == note.id,
                                 onRight: onRight,
                                 action: { open(note) },
                                 onHoverChanged: { inside in
@@ -257,6 +295,7 @@ struct FanColumn: View {
                     } else {
                         VerticalTab(note: note,
                                     isOpen: deck.state.expandedID == note.id,
+                                    hovering: hoveredNoteID == note.id,
                                     height: layout.itemHeight,
                                     strip: layout.pitch,
                                     onRight: onRight,
@@ -267,6 +306,7 @@ struct FanColumn: View {
                                             dragID = note.id
                                             dragTarget = idx
                                             deck.isDragging = true
+                                            hoveredNoteID = nil
                                             cancelHoverOpen()
                                             cancelHoverPreview()
                                         }
@@ -322,17 +362,19 @@ struct FanColumn: View {
     }
 
     private func handleHover(note: Note, inside: Bool) {
-        guard dragID == nil, deck.state.expandedID == nil else {
+        guard !deck.isDragging, deck.state.expandedID == nil else {
             cancelHoverOpen()
             cancelHoverPreview()
             return
         }
         if inside {
+            hoveredNoteID = note.id
             // Hover-to-open makes the preview pointless — the note itself is
             // about to appear — so it wins and the card is skipped entirely.
             if deck.openOnHover { scheduleHoverOpen(note.id) }
             else if deck.tabPreview { scheduleHoverPreview(note) }
-        } else {
+        } else if hoveredNoteID == note.id {
+            hoveredNoteID = nil
             cancelHoverOpen()
             cancelHoverPreview(for: note.id)
         }
@@ -423,8 +465,161 @@ struct FanColumn: View {
     }
 }
 
-/// The note emerging from its tab: a short slide off the edge, a touch of scale
-/// anchored there, and a fade. A full-width slide reads as a window flying in.
+private struct DeckGripDots: View {
+    @Environment(\.displayScale) private var displayScale
+    let width: CGFloat
+
+    var body: some View {
+        let baseDiameter = DeckGeom.tabWidth * 0.12
+        let diameter = Int(baseDiameter.rounded(.up))
+        let minimumStep = diameter + 1
+        let columnStep = max(minimumStep, Int((width - 3.25 * baseDiameter).rounded()))
+        let rowStep = max(minimumStep, Int((1.45 * baseDiameter).rounded()))
+        let scale = max(1, Int(displayScale.rounded()))
+        if let image = Self.raster(diameter: scale * diameter,
+                                   columnStep: scale * columnStep, rowStep: scale * rowStep) {
+            Image(decorative: image, scale: CGFloat(scale))
+                .interpolation(.none)
+                .frame(width: width)
+        }
+    }
+
+    private static func raster(diameter: Int, columnStep: Int, rowStep: Int) -> CGImage? {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let alpha = CGImageAlphaInfo.premultipliedLast.rawValue
+        guard let dot = CGContext(data: nil, width: diameter, height: diameter, bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: colorSpace, bitmapInfo: alpha),
+              let grid = CGContext(data: nil, width: columnStep + diameter, height: rowStep + diameter,
+                                   bitsPerComponent: 8, bytesPerRow: 0, space: colorSpace, bitmapInfo: alpha)
+        else { return nil }
+
+        // Stamp the same antialiased dot into all four positions. Drawing the
+        // circles separately can give them different pixel coverage.
+        dot.setFillColor(gray: 1, alpha: 0.68)
+        dot.fillEllipse(in: CGRect(x: 0, y: 0, width: diameter, height: diameter))
+        guard let stamp = dot.makeImage() else { return nil }
+        grid.interpolationQuality = .none
+        for row in 0..<2 {
+            for column in 0..<2 {
+                grid.draw(stamp, in: CGRect(x: column * columnStep, y: row * rowStep,
+                                            width: diameter, height: diameter))
+            }
+        }
+        return grid.makeImage()
+    }
+}
+
+private struct DeckMoveGrip: View {
+    let width: CGFloat
+    let onRight: Bool
+    let isVisible: Bool
+    let onMove: (CGFloat) -> Void
+    let onDrop: (CGFloat) -> Void
+    let onCancel: () -> Void
+
+    @State private var hovering = false
+    @GestureState private var dragging = false
+
+    var body: some View {
+        DeckGripDots(width: width)
+        .opacity(hovering || dragging ? 1 : 0)
+        .animation(.easeOut(duration: 0.12), value: hovering)
+        .frame(width: DeckGeom.tabWidth, height: DeckGeom.gripHeight,
+               alignment: onRight ? .trailing : .leading)
+        .padding(.top, DeckGeom.gripGap)
+        .frame(width: DeckGeom.gripHitWidth, alignment: onRight ? .trailing : .leading)
+        // The window server sends clicks through pixels with zero alpha,
+        // even when SwiftUI's content shape covers them.
+        .background(Color.black.opacity(1.0 / 255.0))
+        .background {
+            if isVisible { DeckGripCursorRegion() }
+        }
+        .contentShape(Rectangle())
+        .pointerStyle(dragging ? .grabActive : .grabIdle)
+        .onHover { hovering = $0 }
+        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+            .updating($dragging) { _, value, _ in value = true }
+            .onChanged { value in
+                NSCursor.closedHand.set()
+                onMove(value.translation.height)
+            }
+            .onEnded { value in onDrop(value.translation.height) })
+        .onChange(of: dragging) { _, active in
+            if !active {
+                (hovering ? NSCursor.openHand : NSCursor.arrow).set()
+                // A cancelled gesture resets its state without calling onEnded.
+                DispatchQueue.main.async { onCancel() }
+            }
+        }
+        .help(L10n.text("help.move_deck"))
+        .accessibilityLabel(L10n.text("help.move_deck"))
+    }
+}
+
+private struct DeckGripCursorRegion: NSViewRepresentable {
+    func makeNSView(context: Context) -> TrackingView { TrackingView() }
+    func updateNSView(_ view: TrackingView, context: Context) {}
+
+    final class TrackingView: NSView {
+        private static weak var cursorOwner: TrackingView?
+
+        // An inactive NSPanel can receive hover events, but AppKit's NSCursor
+        // only updates the app's cursor until WindowServer permits it to show
+        // a cursor in the background. Resolve the optional SPI at runtime.
+        private static let setBackgroundCursor: ((Bool) -> Void)? = {
+            typealias ConnectionID = @convention(c) () -> Int32
+            typealias SetProperty = @convention(c) (Int32, Int32, CFString, CFTypeRef) -> Int32
+            let loadedImages = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT
+            guard let connectionSymbol = dlsym(loadedImages, "CGSMainConnectionID"),
+                  let propertySymbol = dlsym(loadedImages, "CGSSetConnectionProperty") else { return nil }
+            let connectionID = unsafeBitCast(connectionSymbol, to: ConnectionID.self)
+            let setProperty = unsafeBitCast(propertySymbol, to: SetProperty.self)
+            return { enabled in
+                let connection = connectionID()
+                _ = setProperty(connection, connection, "SetsCursorInBackground" as CFString,
+                                enabled ? kCFBooleanTrue : kCFBooleanFalse)
+            }
+        }()
+
+        // The SwiftUI view still handles the actual mouse press and drag.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            trackingAreas.forEach(removeTrackingArea)
+            // The deck can be used while another app is active.
+            addTrackingArea(NSTrackingArea(rect: .zero,
+                options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved], owner: self))
+        }
+
+        override func mouseEntered(with event: NSEvent) { showHand() }
+        override func mouseMoved(with event: NSEvent) { showHand() }
+        override func mouseExited(with event: NSEvent) { releaseCursor() }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil { releaseCursor() }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        private func showHand() {
+            guard NSEvent.pressedMouseButtons & 1 == 0 else { return }
+            if Self.cursorOwner == nil { Self.setBackgroundCursor?(true) }
+            Self.cursorOwner = self
+            NSCursor.openHand.set()
+        }
+
+        private func releaseCursor() {
+            guard Self.cursorOwner === self else { return }
+            if NSEvent.pressedMouseButtons & 1 == 0 && NSCursor.current == .openHand {
+                NSCursor.arrow.set()
+            }
+            Self.setBackgroundCursor?(false)
+            Self.cursorOwner = nil
+        }
+    }
+}
+
+/// A short slide and fade back into the tab when the note closes.
 struct NotePull: ViewModifier {
     let hidden: Bool
     let onRight: Bool
@@ -447,7 +642,7 @@ struct EdgeLine: Shape {
 }
 
 /// Rounded on the outward-facing side only, so the tab reads as docked to the edge.
-func edgeTabShape(onRight: Bool, radius r: CGFloat = 11) -> UnevenRoundedRectangle {
+func edgeTabShape(onRight: Bool, radius r: CGFloat = DeckGeom.tabCornerRadius) -> UnevenRoundedRectangle {
     UnevenRoundedRectangle(
         topLeadingRadius: onRight ? r : 0,
         bottomLeadingRadius: onRight ? r : 0,
@@ -533,10 +728,11 @@ struct VerticalTabLabel: View {
 /// A tab keeps its colour and carries its label turned on its side.
 ///
 /// Tabs overlap, so the label is pinned to the top of the tab — the part that
-/// stays uncovered. Hovering lifts the whole tab clear to reveal the rest of it.
+/// stays uncovered. Hovering pulls the tab inward without moving its slot.
 struct VerticalTab: View {
     let note: Note
     let isOpen: Bool
+    let hovering: Bool
     let height: CGFloat
     let strip: CGFloat          // the part of this tab the next one does not cover
     let onRight: Bool
@@ -546,7 +742,6 @@ struct VerticalTab: View {
     var onHoverChanged: (Bool) -> Void = { _ in }
     var onDragEnded: (CGFloat) -> Void = { _ in }
 
-    @State private var hovering = false
     @State private var dragging = false
     /// Held here rather than on the column: the dragged tab has to follow the
     /// pointer every frame, and keeping that state local means one small view
@@ -596,10 +791,6 @@ struct VerticalTab: View {
         .rotationEffect(.degrees(DeckGeom.lean(onRight: onRight)), anchor: onRight ? .trailing : .leading)
         .offset(x: onRight ? DeckGeom.bleed : -DeckGeom.bleed)
         .frame(width: DeckGeom.tabWidth)
-        // Deliberately not animated: the dragged tab must track the pointer
-        // exactly. A spring here reads as lag.
-        .offset(y: dy)
-        .contentShape(Rectangle())
         .overlay(alignment: onRight ? .topTrailing : .topLeading) {
             if note.pinned {
                 Circle()
@@ -609,10 +800,15 @@ struct VerticalTab: View {
                     .padding(onRight ? .trailing : .leading, 9)
             }
         }
+        .modifier(TabHoverLift(active: hovering && !lifted, onRight: onRight))
+        // Keep the pointer target in the tab's slot while the paper moves.
+        .frame(width: DeckGeom.tabWidth, height: height)
+        // Dragging tracks the pointer directly; the hover animation stays inside the frame.
+        .offset(y: dy)
+        .contentShape(Rectangle())
         .gesture(press)
-        .onHover { hovering = $0; onHoverChanged($0) }
+        .onHover(perform: onHoverChanged)
         .animation(.spring(response: 0.28, dampingFraction: 0.8), value: isOpen)
-        .animation(.easeOut(duration: 0.14), value: hovering)
         .animation(.spring(response: 0.26, dampingFraction: 0.75), value: lifted)
         .noteContextMenu(note)
         .help(note.displayTitle)
@@ -623,19 +819,23 @@ struct VerticalTab: View {
 struct ChipTab: View {
     let note: Note
     let isOpen: Bool
+    let hovering: Bool
     let onRight: Bool
     let action: () -> Void
     var onHoverChanged: (Bool) -> Void = { _ in }
 
     var body: some View {
         Button(action: action) {
-            edgeTabShape(onRight: onRight, radius: 7)
+            edgeTabShape(onRight: onRight, radius: DeckGeom.chipCornerRadius)
                 .fill(note.palette.dash)
                 .frame(width: DeckGeom.chipWidth, height: DeckGeom.chipHeight)
-                .shadow(color: .black.opacity(isOpen ? 0.34 : 0.22), radius: isOpen ? 8 : 5,
+                .shadow(color: .black.opacity(isOpen || hovering ? 0.34 : 0.22), radius: isOpen || hovering ? 8 : 5,
                         x: onRight ? -2 : 2, y: 1)
-                .rotationEffect(.degrees(DeckGeom.lean(onRight: onRight) * 0.6), anchor: onRight ? .trailing : .leading)
+                .rotationEffect(.degrees(DeckGeom.lean(onRight: onRight) * DeckGeom.compactLeanFactor),
+                                anchor: onRight ? .trailing : .leading)
                 .offset(x: onRight ? DeckGeom.bleed / 2 : -DeckGeom.bleed / 2)
+                .modifier(TabHoverLift(active: hovering, onRight: onRight))
+                .frame(width: DeckGeom.chipWidth, height: DeckGeom.chipHeight)
                 .contentShape(Rectangle())
         }
         .buttonStyle(TabPressStyle())
@@ -643,6 +843,20 @@ struct ChipTab: View {
         .onHover { onHoverChanged($0) }
         .noteContextMenu(note)
         .help(note.displayTitle)
+    }
+}
+
+private struct TabHoverLift: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let active: Bool
+    let onRight: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .rotationEffect(.degrees(active && !reduceMotion ? DeckGeom.lean(onRight: onRight) * 1.5 : 0),
+                            anchor: onRight ? .trailing : .leading)
+            .offset(x: active && !reduceMotion ? (onRight ? -DeckGeom.hoverLift : DeckGeom.hoverLift) : 0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: active)
     }
 }
 

@@ -137,6 +137,7 @@ final class TaskTextView: NSTextView {
     /// Installed by NoteTextView.makeNSView; kept on the view so the editor
     /// coordinator can refresh it after every style pass.
     var imageOverlays: NoteImageOverlayManager?
+    var focusOnAttach = false
 
     override func deleteBackward(_ sender: Any?) {
         // A range selection means the user deliberately selected content —
@@ -479,6 +480,13 @@ final class TaskTextView: NSTextView {
         // (EXC_BAD_ACCESS in _NSUndoStack.popAndInvoke).
         if window == nil { undoManager?.removeAllActions() }
         super.viewDidMoveToWindow()
+        if window != nil && focusOnAttach {
+            focusOnAttach = false
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.window?.makeFirstResponder(self)
+            }
+        }
         TaskTextView.wireEditMenu()
     }
 
@@ -675,6 +683,23 @@ final class TaskTextView: NSTextView {
     }
 }
 
+/// A deck editor already knows its viewport size when SwiftUI mounts it.
+/// Keep that size if the host briefly resets the native view to zero.
+private final class NoteScrollView: NSScrollView {
+    var initialSize: CGSize = .zero
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let size = CGSize(width: newSize.width > 0 ? newSize.width : initialSize.width,
+                          height: newSize.height > 0 ? newSize.height : initialSize.height)
+        super.setFrameSize(size)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil && initialSize != .zero { tile() }
+    }
+}
+
 struct NoteTextView: NSViewRepresentable {
     @Binding var text: String
     let ink: NSColor
@@ -687,17 +712,23 @@ struct NoteTextView: NSViewRepresentable {
     /// alternative — comparing a freshly built NSColor and NSFont — is not
     /// reliably equal, so a full restyle ran on every re-render.
     var styleToken: String = ""
+    var initialSize: CGSize = .zero
 
     static func bodyFont(_ size: CGFloat) -> NSFont { Ink.body(size) }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
+        let scroll = NoteScrollView(frame: CGRect(origin: .zero, size: initialSize))
+        scroll.initialSize = initialSize
         scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = true
+        // Keep the system's scroller style. A legacy scroller takes up width,
+        // so reserve its gutter before laying out the first line of a deck note.
+        if initialSize != .zero { scroll.scrollerStyle = NSScroller.preferredScrollerStyle }
+        scroll.autohidesScrollers = initialSize == .zero || scroll.scrollerStyle == .overlay
+        scroll.tile()
 
         // An explicit TextKit 1 stack: a plain NSTextView would get TextKit 2,
         // where NSLayoutManager — and so the glyph hiding — is never consulted.
@@ -708,7 +739,8 @@ struct NoteTextView: NSViewRepresentable {
         layout.addTextContainer(container)
         storage.addLayoutManager(layout)
 
-        let tv = TaskTextView(frame: .zero, textContainer: container)
+        let tv = TaskTextView(frame: CGRect(origin: .zero, size: scroll.contentSize), textContainer: container)
+        tv.focusOnAttach = autofocus
         tv.autoresizingMask = [.width]
         tv.isVerticallyResizable = true
         tv.isHorizontallyResizable = false
@@ -751,9 +783,6 @@ struct NoteTextView: NSViewRepresentable {
         overlays.attach(to: tv, scrollView: scroll)
         tv.imageOverlays = overlays
         overlays.refresh()
-        if autofocus {
-            DispatchQueue.main.async { tv.window?.makeFirstResponder(tv) }
-        }
         return scroll
     }
 
@@ -1070,6 +1099,9 @@ struct NoteEditorView: View {
     @State private var detaching = false
     @FocusState private var findFocused: Bool
     @FocusState private var titleFocused: Bool
+    private static let headerHeight: CGFloat = 32
+    private static let footerHeight: CGFloat = 34
+    private static let findBarHeight: CGFloat = 28
 
     private var pal: NoteColor { note.palette }
 
@@ -1099,7 +1131,10 @@ struct NoteEditorView: View {
     // MARK: The note itself
 
     private var sheet: some View {
-        VStack(spacing: 0) {
+        let width = max(1, deck.noteSize.width - DeckGeom.gutterWidth)
+        let findHeight = deck.findQuery == nil ? 0 : Self.findBarHeight
+        let bodyHeight = max(1, deck.noteSize.height - Self.headerHeight - Self.footerHeight - findHeight)
+        return VStack(spacing: 0) {
             header
             if deck.findQuery != nil { findBar }
             NoteTextView(text: textBinding, ink: NSColor(pal.ink),
@@ -1107,7 +1142,9 @@ struct NoteEditorView: View {
                          fontSize: deck.fontSize,
                          markdownEnabled: deck.markdown,
                          textDirection: note.textDirection,
-                         styleToken: "\(note.color)|\(deck.fontSize)|\(Settings.noteFontName)|\(deck.markdown)")
+                         styleToken: "\(note.color)|\(deck.fontSize)|\(Settings.noteFontName)|\(deck.markdown)",
+                         initialSize: CGSize(width: width, height: bodyHeight))
+                .frame(width: width, height: bodyHeight)
             footer
         }
     }
@@ -1236,7 +1273,7 @@ struct NoteEditorView: View {
             .help(L10n.text("help.find"))
         }
         .padding(.horizontal, 14)
-        .frame(height: 32)
+        .frame(height: Self.headerHeight)
     }
 
     private var findBar: some View {
@@ -1262,7 +1299,7 @@ struct NoteEditorView: View {
             }.buttonStyle(.plain).foregroundStyle(pal.ink.opacity(0.55))
         }
         .padding(.horizontal, 14)
-        .frame(height: 28)
+        .frame(height: Self.findBarHeight)
         .background(pal.dash.opacity(0.12))
     }
 
@@ -1290,13 +1327,12 @@ struct NoteEditorView: View {
                 controller.collapse()
             }
             footerButton(L10n.text("action.delete")) {
-                NoteStore.shared.delete(id: note.id)
-                controller.collapse()
+                controller.deleteNote(note.id)
             }
             footerButton(L10n.text("action.close")) { controller.collapse() }
         }
         .padding(.horizontal, 14)
-        .frame(height: 34)
+        .frame(height: Self.footerHeight)
     }
 
     private func footerButton(_ title: String, action: @escaping () -> Void) -> some View {

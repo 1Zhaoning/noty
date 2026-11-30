@@ -43,6 +43,7 @@ final class DeckModel: ObservableObject {
     /// so a change to it invalidates the views that measure against it.
     @Published var scale: Double = Settings.deckScale
     @Published var onLeftEdge: Bool = Settings.deckOnLeftEdge
+    @Published var yPosition: CGFloat = Settings.deckYRatio
     @Published var fontSize: Double = Settings.noteFontSize
     @Published var markdown: Bool = Settings.markdownStyling
     @Published var noteSize = Settings.noteSize
@@ -51,6 +52,7 @@ final class DeckModel: ObservableObject {
     /// Set while a tab is being dragged. The deck must not tidy itself away
     /// mid-drag just because the pointer strayed out of the edge strip.
     @Published var isDragging = false
+    @Published var fanDragOffset: CGFloat?
     /// The note mid-way off the deck: its in-deck sheet hides while the
     /// floating panel tracks the pointer, but the view stays in the hierarchy —
     /// removing it would kill the very drag gesture steering the detach.
@@ -70,6 +72,7 @@ final class DeckModel: ObservableObject {
         pillHidden = Settings.deckPillHidden
         scale = Settings.deckScale
         onLeftEdge = Settings.deckOnLeftEdge
+        yPosition = Settings.deckYRatio
         fontSize = Settings.noteFontSize
         markdown = Settings.markdownStyling
         noteSize = Settings.noteSize
@@ -204,32 +207,17 @@ final class DeckController: NSObject {
         DeckLog.line("setState \(old) -> \(new)  panel=\(Int(panel.frame.width))x\(Int(panel.frame.height))")
 
         if new.rank >= old.rank {
-            layout(for: new)
+            if old == .rest { layout(for: new) }
             if new == .fan {
                 model.state = new
                 model.revealTick &+= 1
-            } else if old == .rest, !hotZone.contains(NSEvent.mouseLocation) {
-                // A hotkey opened this note — the pointer is nowhere near the
-                // deck and nobody is watching the edge choreography. The staged
-                // passes below assume an on-screen, settled panel; fired into a
-                // fresh resize on another space they stall mid-flight and leave
-                // the note stuck invisible at its transition's start, with its
-                // tab poking through the screen edge (issue #27). Show the note
-                // outright instead.
+            } else {
+                // Mount the native editor at its final geometry in one pass.
+                // Animating the insertion can expose the provisional AppKit
+                // layout before the text has wrapped at the sheet's width.
                 var t = Transaction()
                 t.disablesAnimations = true
                 withTransaction(t) { model.state = new }
-            } else {
-                // The panel has to be its final size *and rendered* before the note
-                // animates in. `main.async` is not enough — SwiftUI coalesces the
-                // resize and the state change into one pass, and then animates the
-                // container's width, dragging the whole deck across the screen with
-                // it. Two display frames of delay keeps them in separate passes.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0 / 60.0) {
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
-                        self.model.state = new
-                    }
-                }
             }
         } else {
             // Let the exit animation play at full size, then shrink the panel.
@@ -313,6 +301,35 @@ final class DeckController: NSObject {
     /// the fan the resting state, and the pill is then never the thing on screen
     /// to grab — without this the two preferences cancel each other out.
     var canBeginPillDrag: Bool { model.state == restingState }
+
+    func moveFan(by offset: CGFloat) {
+        guard model.state == .fan else { return }
+        if model.fanDragOffset == nil {
+            exitWork?.cancel(); exitWork = nil
+            model.isDragging = true
+        }
+        model.fanDragOffset = offset
+        noteActivity()
+    }
+
+    func finishFanMove(position: CGFloat, at pointer: NSPoint = NSEvent.mouseLocation) {
+        guard model.fanDragOffset != nil else { return }
+        if let screen, screen.frame.contains(pointer) {
+            Settings.deckOnLeftEdge = pointer.x < screen.frame.midX
+        }
+        Settings.deckYRatio = position
+        model.yPosition = Settings.deckYRatio
+        cancelFanMove()
+        if let manager { manager.refreshAll() }
+        else { model.syncPreferences(); layout() }
+    }
+
+    func cancelFanMove() {
+        guard model.fanDragOffset != nil else { return }
+        model.fanDragOffset = nil
+        model.isDragging = false
+        noteActivity()
+    }
 
     /// Interactive drag triggered when clicking the pill with ⌥ Option held.
     /// Moves the pill across screens and snaps to the nearest edge (left/right) at the cursor's height.
@@ -423,8 +440,10 @@ final class DeckController: NSObject {
             NSLog("Noty: expand \(id.prefix(6)) routed to floating note")
             FloatingNote.shared.focus(); return
         }
-        model.openedHeight = Settings.noteSize.height
-        model.openedTop = nil
+        if model.state.expandedID != id {
+            model.openedHeight = Settings.noteSize.height
+            model.openedTop = nil
+        }
         manager?.deckDidActivate(self)
         setState(.expanded(id))
         NSApp.activate()
@@ -485,6 +504,12 @@ final class DeckController: NSObject {
 
     func collapseToRest() { setState(restingState) }
 
+    func deleteNote(_ id: String) {
+        let deleted = NoteStore.shared.delete(id: id)
+        noteActivity()
+        if deleted && model.state.expandedID == id { collapse() }
+    }
+
     /// Adopt a change to the preference: fan out, or fall back to the pill once
     /// the pointer is off the deck. Called after Settings writes it.
     func applyRestingState() {
@@ -524,7 +549,7 @@ final class DeckController: NSObject {
                 NoteStore.shared.setArchived(id: id, true); self.collapse(); return nil
             }
             if Settings.scDelete.matches(event) {
-                NoteStore.shared.delete(id: id); self.collapse(); return nil
+                self.deleteNote(id); return nil
             }
             if Settings.scFind.matches(event) {
                 self.model.findQuery = self.model.findQuery == nil ? "" : nil; return nil
@@ -670,15 +695,6 @@ final class DeckController: NSObject {
             menu.addItem(displayItem)
         }
 
-        let updates = NSMenuItem(title: L10n.text("menu.check_for_updates"),
-                                 action: #selector(AppDelegate.checkForUpdates), keyEquivalent: "")
-        menu.addItem(updates)
-
-        let autoUpdate = NSMenuItem(title: L10n.text("menu.check_automatically"),
-                                    action: #selector(AppDelegate.toggleAutoUpdates), keyEquivalent: "")
-        autoUpdate.state = Updater.shared.automaticallyChecks ? .on : .off
-        autoUpdate.isEnabled = Updater.available
-        menu.addItem(autoUpdate)
         menu.addItem(.separator())
 
         let login = NSMenuItem(title: L10n.text("menu.launch_at_login"),

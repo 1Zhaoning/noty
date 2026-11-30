@@ -54,6 +54,32 @@ struct DeckLayout {
 
     var cap: CGFloat { max(140, panelHeight - 76) }
     var overflows: Bool { stackHeight > cap }
+    var visibleStackHeight: CGFloat { min(stackHeight, cap) }
+    private var bottomFanTop: CGFloat {
+        max(12, panelHeight - visibleStackHeight - DeckGeom.gripGap - DeckGeom.gripHeight - 12)
+    }
+
+    func clampedFanTop(_ top: CGFloat) -> CGFloat {
+        min(max(12, top), bottomFanTop)
+    }
+
+    func fanTop(position: CGFloat, pillHeight: CGFloat) -> CGFloat {
+        let range = fanPositionRange(pillHeight: pillHeight)
+        return clampedFanTop(range.lowerBound + (1 - position) * (range.upperBound - range.lowerBound))
+    }
+
+    func deckPosition(fanTop: CGFloat, pillHeight: CGFloat) -> CGFloat {
+        let range = fanPositionRange(pillHeight: pillHeight)
+        return 1 - (clampedFanTop(fanTop) - range.lowerBound) / (range.upperBound - range.lowerBound)
+    }
+
+    private func fanPositionRange(pillHeight: CGFloat) -> ClosedRange<CGFloat> {
+        // Preserve the pill's center anchor while allowing the grip to reach
+        // both limits, even when the resting pill is taller than the fan.
+        let idealTop = (pillHeight - visibleStackHeight) / 2
+        let idealBottom = idealTop + max(1, panelHeight - pillHeight)
+        return min(12, idealTop)...max(bottomFanTop, idealBottom)
+    }
 }
 
 enum DeckGeom {
@@ -89,11 +115,29 @@ enum DeckGeom {
     /// Tabs and notes are drawn a little past the screen edge so their lean cannot
     /// open a wedge of background between them and the edge they are stuck to.
     static var bleed: CGFloat { s(14) }
+    static var hoverLift: CGFloat { s(9) }
+    static var gripGap: CGFloat { s(4) }
+    static var gripHeight: CGFloat { s(22) }
+    static var gripHitWidth: CGFloat { s(42) }
 
     /// Everything leans the same way — a deck of tabs at matching angles reads as
     /// deliberate, where per-note angles just look scattered.
     static let leanDegrees: Double = 3.0
+    static let compactLeanFactor: Double = 0.6
+    static let tabCornerRadius: CGFloat = 11
+    static let chipCornerRadius: CGFloat = 7
     static func lean(onRight: Bool) -> Double { onRight ? -leanDegrees : leanDegrees }
+
+    static func visibleTabWidth(style: DeckStyle, height: CGFloat) -> CGFloat {
+        let compact = style == .compact
+        let paperWidth = compact ? chipWidth : tabWidth + bleed
+        let offscreenWidth = compact ? bleed / 2 : 1.5 * bleed
+        let angle = CGFloat(leanDegrees * (compact ? compactLeanFactor : 1)) * .pi / 180
+        let radius = compact ? chipCornerRadius : tabCornerRadius
+        // Match the lower straight edge where the paper starts to round off.
+        let bottomEdge = max(0, height / 2 - radius)
+        return floor(paperWidth * cos(angle) - offscreenWidth - bottomEdge * sin(angle))
+    }
 
     /// Rendered width of a horizontal tab label, used for rotated runs.
     /// Must use the same face the tab draws with or the strip will not fit.

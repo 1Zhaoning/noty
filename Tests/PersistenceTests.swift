@@ -14,6 +14,7 @@ enum PersistenceTests {
             try testCryptoFailures(directory, check)
             try testExport(directory, check)
             try testArchives(directory, check)
+            try testNoteTools(directory, check)
             testTasks(check)
         } catch { check(false, "Persistence regression failed: \(error)") }
     }
@@ -22,6 +23,51 @@ enum PersistenceTests {
                                   _ operation: () throws -> Void) {
         do { try operation(); check(false, message) }
         catch { /* Expected failure. */ }
+    }
+
+    private static func testNoteTools(_ dir: URL, _ check: (Bool, String) -> Void) throws {
+        let folder = dir.appendingPathComponent("mcp-markdown", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let stores: [any NotePersistence] = [
+            Store(dbURL: dir.appendingPathComponent("mcp.db"), keyURL: dir.appendingPathComponent("mcp.key")),
+            MarkdownStore(directory: folder),
+        ]
+        for storage in stores {
+            let model = NoteStore(store: storage, seedWelcome: false, onError: { _ in })
+            func call(_ tool: NoteTool, _ args: NoteToolArguments) throws -> NoteToolResult {
+                try model.runTool(NoteToolRequest(tool: tool, arguments: args))
+            }
+            let created = try call(.create, NoteToolArguments(title: "今日计划", body: "- [ ] 初稿"))
+            guard let id = created.note?.id, let revision = created.revision else {
+                check(false, "a new note must report its ID and revision"); continue
+            }
+            let other = try call(.create, NoteToolArguments(title: "今日计划", body: "同名便笺"))
+            let byText = try call(.search, NoteToolArguments(query: "初稿"))
+            check(byText.matches?.map(\.id) == [id], "search must match note text and identify the correct note")
+            let byTitle = try call(.search, NoteToolArguments(query: "今日计划", limit: 1))
+            check(byTitle.matches?.count == 1 && byTitle.hasMore == true, "search must report additional matches")
+            let read = try call(.get, NoteToolArguments(id: id))
+            check(read.body == "- [ ] 初稿" && read.revision == revision, "read must return Markdown and revision")
+
+            model.updateBody(id: id, body: "刚在界面里写完")
+            mustThrow("a stale revision must not replace recent UI edits", check) {
+                _ = try call(.update, NoteToolArguments(id: id, revision: revision, body: "Intent to overwrite"))
+            }
+            let appended = try call(.append, NoteToolArguments(id: id, body: "- [x] 已完成"))
+            check(appended.body == "刚在界面里写完\n- [x] 已完成",
+                  "append must preserve the current unsaved UI edit and add a Markdown task")
+            check(model.unsavedIDs.isEmpty, "a tool write must also flush earlier edits to that note")
+
+            let updated = try call(.update, NoteToolArguments(id: id, revision: appended.revision,
+                                                              title: "本周计划"))
+            check(updated.note?.title == "本周计划" && updated.body == appended.body,
+                  "changing only the title must retain the body")
+            let saved = try storage.load()
+            check(saved.first(where: { $0.id == id })?.title == "本周计划",
+                  "MCP writes must persist before reporting success")
+            check(saved.first(where: { $0.id == other.note?.id })?.body == "同名便笺",
+                  "updating one note must preserve another note with the same title")
+        }
     }
 
     private static func testSharedEditing(_ dir: URL, _ check: (Bool, String) -> Void) throws {
@@ -59,8 +105,8 @@ enum PersistenceTests {
         check(!model.flushAll(), "failed writes must prevent a successful quit flush")
         check(model.unsavedIDs.contains(note.id) && errors > 0, "save errors must be visible and remain dirty")
         check(try storage.load().first?.body == "Edited in deck\nCaptured", "failed save must leave disk content intact")
-        model.delete(id: note.id)
-        check(model.note(id: note.id) != nil && model.pendingUndo == nil,
+        let deleted = model.delete(id: note.id) { _ in true }
+        check(!deleted && model.note(id: note.id) != nil && model.unsavedIDs.contains(note.id),
               "failed deletes must leave the note in the model")
         check(sqlite3_exec(db, "ROLLBACK", nil, nil, nil) == SQLITE_OK, "test must unlock writes")
         check(model.flushAll() && model.unsavedIDs.isEmpty, "retry must clear unsaved state after success")

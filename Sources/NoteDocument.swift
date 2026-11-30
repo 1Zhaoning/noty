@@ -1,11 +1,8 @@
 import Foundation
 
-/// The on-disk form of a note in the sync folder: a Markdown document with a
-/// front-matter header. Pure string work — no file system, no AppKit — so the
-/// format is fully covered by tests.
+/// The on-disk form of a note: a Markdown document with a front-matter header.
 ///
-/// Identity lives in the header, never in the filename, so renaming a note (or
-/// renaming its file from a phone) never creates a duplicate.
+/// Identity lives in the header, so renaming a file preserves its note.
 enum NoteDocument {
     /// The delimiter line, opening and closing.
     static let fence = "---"
@@ -66,9 +63,7 @@ enum NoteDocument {
 
     struct Parsed {
         var note: Note
-        /// False when the file carried no `noty-id` — something a person created
-        /// on a phone that Noty has never seen. The caller gives it an id and
-        /// writes the file back with one.
+        /// Whether this file was saved as a Noty note.
         var hasIdentity: Bool
     }
 

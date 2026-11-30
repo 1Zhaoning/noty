@@ -118,11 +118,6 @@ final class SettingsModel: ObservableObject {
     @Published var confineToSpace: Bool { didSet { Settings.confineToSpace = confineToSpace; apply() } }
     @Published var launchAtLogin: Bool  { didSet { Settings.launchAtLogin = launchAtLogin } }
 
-    @Published var autoUpdate: Bool {
-        didSet { guard !loading else { return }; Updater.shared.automaticallyChecks = autoUpdate }
-    }
-    @Published var updateStatus: String = ""
-
     @Published var fontName: String     { didSet { Settings.noteFontName = fontName; apply() } }
     @Published var fontSize: Double     { didSet { Settings.noteFontSize = fontSize; apply() } }
     @Published var markdown: Bool       { didSet { Settings.markdownStyling = markdown; apply() } }
@@ -130,15 +125,7 @@ final class SettingsModel: ObservableObject {
     @Published var openOnHover: Bool    { didSet { Settings.openOnHover = openOnHover; apply() } }
     @Published var tabPreview: Bool     { didSet { Settings.tabPreview = tabPreview; apply() } }
 
-    @Published var cloudSync: Bool {
-        didSet {
-            guard !loading, cloudSync != oldValue else { return }
-            Settings.cloudSyncEnabled = cloudSync
-            CloudSync.shared.reload()
-            refreshSyncStatus()
-        }
-    }
-    @Published var syncStatus: String = ""
+    @Published private(set) var storageFolder = Settings.markdownFolder
 
     @Published var scNewNote: Shortcut  { didSet { Settings.scNewNote = scNewNote; HotKeys.shared.reload() } }
     @Published var scAllNotes: Shortcut { didSet { Settings.scAllNotes = scAllNotes; HotKeys.shared.reload() } }
@@ -174,14 +161,12 @@ final class SettingsModel: ObservableObject {
         overFullScreen = Settings.showOverFullScreen
         confineToSpace = Settings.confineToSpace
         launchAtLogin = Settings.launchAtLogin
-        autoUpdate = Updater.available && Updater.shared.automaticallyChecks
         fontName = Settings.noteFontName
         fontSize = Settings.noteFontSize
         markdown = Settings.markdownStyling
         noteSizeIndex = Settings.noteSizeIndex
         openOnHover = Settings.openOnHover
         tabPreview = Settings.tabPreview
-        cloudSync = Settings.cloudSyncEnabled
         scNewNote = Settings.scNewNote
         scAllNotes = Settings.scAllNotes
         scArchive = Settings.scArchive
@@ -196,8 +181,6 @@ final class SettingsModel: ObservableObject {
         scBigger = Settings.scBigger
         scSmaller = Settings.scSmaller
         loading = false
-        refreshUpdateStatus()
-        refreshSyncStatus()
 
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -222,53 +205,31 @@ final class SettingsModel: ObservableObject {
         (NSApp.delegate as? AppDelegate)?.refreshDecks()
     }
 
-    func refreshUpdateStatus() {
-        guard Updater.available else {
-            updateStatus = L10n.text("updates.no_sparkle_status")
-            return
+    func chooseStorageFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.directoryURL = storageFolder
+        panel.prompt = L10n.text("settings.storage.choose")
+        panel.message = L10n.text("settings.storage.caption")
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+
+        do {
+            let selected = try NoteStore.shared.useMarkdownFolder(folder)
+            Settings.markdownFolder = selected
+            storageFolder = selected
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = L10n.text("settings.storage.choose_failed")
+            alert.informativeText = error.localizedDescription
+            alert.alertStyle = .warning
+            alert.runModal()
         }
-        guard let last = Updater.shared.lastCheck else {
-            updateStatus = L10n.text("updates.not_checked")
-            return
-        }
-        let f = RelativeDateTimeFormatter()
-        f.unitsStyle = .full
-        updateStatus = L10n.format("updates.last_checked", f.localizedString(for: last, relativeTo: Date()))
     }
 
-    func refreshSyncStatus() {
-        guard Settings.cloudSyncEnabled else {
-            syncStatus = L10n.text("settings.sync.status_off")
-            return
-        }
-        guard CloudFolder.isAvailable else {
-            syncStatus = L10n.text("settings.sync.status_unavailable")
-            return
-        }
-        guard let last = CloudSync.shared.lastSync else {
-            syncStatus = L10n.text("settings.sync.status_never")
-            return
-        }
-        syncStatus = L10n.format("settings.sync.status_last", Fmt.ago(last))
-    }
-
-    func syncNow() {
-        CloudSync.shared.syncNow()
-        refreshSyncStatus()
-    }
-
-    func revealSyncFolder() {
-        CloudFolder.ensureFolder()
-        NSWorkspace.shared.activateFileViewerSelecting([CloudFolder.url])
-    }
-
-    func checkForUpdatesNow() {
-        Updater.shared.checkForUpdates()
-        // Sparkle stamps the date when its own check finishes, not when it is
-        // asked, so the status line has to be read back a moment later.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            self?.refreshUpdateStatus()
-        }
+    func openStorageFolder() {
+        if let storageFolder { NSWorkspace.shared.open(storageFolder) }
     }
 
     /// Warn about a combination already used by another Noty shortcut.
@@ -327,9 +288,6 @@ struct SettingsView: View {
     @ObservedObject var model: SettingsModel
 
     var body: some View {
-        // One long scroll made twelve shortcut fields, nine deck controls and the
-        // note settings compete for the same eye. Tabs are what a Settings window
-        // is supposed to be, and they leave somewhere obvious to put updates.
         TabView {
             pane { shortcutsTab }
                 .tabItem { Label(L10n.text("settings.shortcuts.tab"), systemImage: "command") }
@@ -337,10 +295,8 @@ struct SettingsView: View {
                 .tabItem { Label(L10n.text("settings.deck.tab"), systemImage: "menucard") }
             pane { notesTab }
                 .tabItem { Label(L10n.text("settings.notes.tab"), systemImage: "textformat") }
-            pane { syncTab }
-                .tabItem { Label(L10n.text("settings.sync.tab"), systemImage: "icloud") }
-            pane { updatesTab }
-                .tabItem { Label(L10n.text("settings.updates.tab"), systemImage: "arrow.triangle.2.circlepath") }
+            pane { storageTab }
+                .tabItem { Label(L10n.text("settings.storage.tab"), systemImage: "folder") }
         }
         .frame(width: 600, height: 500)
     }
@@ -531,70 +487,25 @@ struct SettingsView: View {
     }
 
     @ViewBuilder
-    private var syncTab: some View {
+    private var storageTab: some View {
         Section {
-            toggleRow(L10n.text("settings.sync.enable"),
-                      help: L10n.text("settings.sync.enable_help"),
-                      isOn: $model.cloudSync,
-                      disabled: !CloudFolder.isAvailable)
-            if !CloudFolder.isAvailable {
-                Text(L10n.text("settings.sync.unavailable_help"))
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            LabeledContent(L10n.text("settings.storage.folder")) {
+                Text(model.storageFolder?.path ?? L10n.text("settings.storage.default"))
+                    .font(.system(size: 11).monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.head)
+                    .help(model.storageFolder?.path ?? "")
             }
-            LabeledContent(L10n.text("settings.sync.status")) {
-                HStack(spacing: 10) {
-                    Text(model.syncStatus)
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
-                    Button(L10n.text("settings.sync.sync_now")) { model.syncNow() }
-                        .disabled(!model.cloudSync || !CloudFolder.isAvailable)
-                }
-            }
-            LabeledContent(L10n.text("settings.sync.folder")) {
-                HStack(spacing: 10) {
-                    Text(CloudFolder.url.path)
-                        .font(.system(size: 11).monospaced())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1).truncationMode(.head)
-                    Button(L10n.text("settings.sync.reveal")) { model.revealSyncFolder() }
-                        .disabled(!CloudFolder.isAvailable)
-                }
+            HStack {
+                Button(L10n.text("settings.storage.choose")) { model.chooseStorageFolder() }
+                Button(L10n.text("settings.storage.open")) { model.openStorageFolder() }
+                    .disabled(model.storageFolder == nil)
             }
         } header: {
-            Text(L10n.text("settings.sync.caption"))
-        }
-    }
-
-    @ViewBuilder
-    private var updatesTab: some View {
-        Section {
-            LabeledContent(L10n.text("settings.updates.this_copy")) {
-                Text(Self.versionString)
-                    .font(.system(size: 12.5).monospacedDigit())
-            }
-            toggleRow(L10n.text("settings.updates.automatic"),
-                      help: model.updateStatus,
-                      isOn: $model.autoUpdate,
-                      disabled: !Updater.available)
-            HStack(spacing: 10) {
-                Button(L10n.text("settings.updates.check_now")) { model.checkForUpdatesNow() }
-                    .disabled(!Updater.available)
-                if !Updater.available {
-                    Text(L10n.text("updates.install_sparkle"))
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
-                }
-            }
-        } header: {
-            Text(L10n.text("settings.updates.caption"))
+            Text(L10n.text("settings.storage.caption"))
         } footer: {
-            Text(L10n.text("settings.updates.privacy"))
+            Text(L10n.text("settings.storage.help"))
         }
-    }
-
-    private static var versionString: String {
-        let info = Bundle.main.infoDictionary
-        let short = info?["CFBundleShortVersionString"] as? String ?? "?"
-        let build = info?["CFBundleVersion"] as? String ?? "?"
-        return L10n.format("settings.updates.version", short, build)
     }
 
     // MARK: pieces
@@ -606,10 +517,6 @@ struct SettingsView: View {
             content()
         }
         .formStyle(.grouped)
-        .onAppear {
-            model.refreshUpdateStatus()
-            model.refreshSyncStatus()
-        }
     }
 
     /// The standard settings cell: title and its explanation on the left, the

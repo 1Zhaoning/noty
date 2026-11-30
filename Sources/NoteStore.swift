@@ -2,35 +2,34 @@ import Foundation
 import Combine
 import AppKit
 
-/// The shared text changes immediately; only SQLite writes are debounced.
+/// The shared text changes immediately; writes to storage are debounced.
 /// Failed writes remain dirty and are retried before the app can quit.
 final class NoteStore: ObservableObject {
-    static let shared = NoteStore()
+    static let shared: NoteStore = {
+        if let folder = Settings.markdownFolder {
+            return NoteStore(store: MarkdownStore(directory: folder), seedWelcome: false)
+        }
+        let model = NoteStore()
+        if model.writable { model.removeOrphanedImages() }
+        return model
+    }()
 
     @Published private(set) var notes: [Note] = []
-    /// Set when a note is deleted, cleared after the 10 s undo window elapses.
-    @Published var pendingUndo: PendingDelete?
 
-    private let store: Store
+    private var store: any NotePersistence
     @Published private(set) var unsavedIDs = Set<String>()
     @Published private(set) var lastError: String?
     private var saveWork: [String: DispatchWorkItem] = [:]
     private var writable = true
     private let onError: (Error) -> Void
-    private var undoTimer: Timer?
+    private var isConfirmingDeletion = false
 
-    struct PendingDelete: Equatable {
-        let note: Note
-        let deadline: Date
-    }
-
-    init(store: Store = Store(), seedWelcome: Bool = true,
+    init(store: any NotePersistence = Store(), seedWelcome: Bool = true,
          onError: @escaping (Error) -> Void = NoteStore.showError) {
         self.store = store
         self.onError = onError
         do {
             notes = try store.load()
-            removeOrphanedImages()
             if notes.isEmpty && seedWelcome { seedWelcomeNote() }
         } catch {
             writable = false
@@ -92,6 +91,23 @@ final class NoteStore: ObservableObject {
         return unsavedIDs.isEmpty
     }
 
+    /// Switch only after the destination has saved all in-memory notes.
+    func useMarkdownFolder(_ folder: URL) throws -> URL {
+        let destination = MarkdownStore(directory: folder)
+        if writable, let current = store as? MarkdownStore, current.directory == destination.directory {
+            return current.directory
+        }
+        let migrated = try destination.importNotes(notes)
+        saveWork.values.forEach { $0.cancel() }
+        saveWork.removeAll()
+        store = destination
+        writable = true
+        notes = migrated
+        unsavedIDs.removeAll()
+        lastError = nil
+        return destination.directory
+    }
+
     // MARK: Derived collections
 
     var active: [Note] { notes.filter { !$0.archived }.sorted { $0.order < $1.order } }
@@ -103,15 +119,92 @@ final class NoteStore: ObservableObject {
 
     @discardableResult
     func create(body: String = "", title: String = "", color: Int? = nil) -> Note {
+        let n = newNote(body: body, title: title, color: color)
+        guard writable else { return n }
+        notes.append(n)
+        persist(n)
+        return n
+    }
+
+    private func newNote(body: String, title: String, color: Int? = nil) -> Note {
         var n = Note()
         n.order = (active.map(\.order).min() ?? 0) - 1   // newest sits at the top of the deck
         n.color = color ?? (notes.count % NoteColor.all.count)
         n.body = body
         n.title = title
-        guard writable else { return n }
-        notes.append(n)
-        persist(n)
         return n
+    }
+
+    func runTool(_ request: NoteToolRequest) throws -> NoteToolResult {
+        guard writable else { throw NoteToolError(lastError ?? "Noty could not open its note storage.") }
+        let args = request.arguments
+        if let title = args.title, title.contains(where: { $0.isNewline || $0 == "\0" }) {
+            throw NoteToolError("The title must fit on one line.")
+        }
+        switch request.tool {
+        case .search:
+            let limit = args.limit ?? 20
+            guard (1...50).contains(limit) else { throw NoteToolError("limit must be between 1 and 50.") }
+            let query = args.query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let matches = notes.filter { note in
+                query.isEmpty || note.displayTitle.localizedStandardContains(query)
+                    || note.body.localizedStandardContains(query)
+            }.sorted { first, second in
+                let firstExact = first.displayTitle.localizedCaseInsensitiveCompare(query) == .orderedSame
+                let secondExact = second.displayTitle.localizedCaseInsensitiveCompare(query) == .orderedSame
+                if firstExact != secondExact { return firstExact }
+                if first.modified != second.modified { return first.modified > second.modified }
+                return first.id < second.id
+            }
+            return NoteToolResult(matches: matches.prefix(limit).map(NoteSummary.init), hasMore: matches.count > limit)
+        case .create:
+            guard let body = args.body else { throw NoteToolError("body is required.") }
+            let note = newNote(body: Tasks.fromMarkdown(body), title: args.title ?? "")
+            try saveToolNote(note, index: nil)
+            return .current(note)
+        case .get, .update, .append:
+            guard let id = args.id, let index = notes.firstIndex(where: { $0.id == id }) else {
+                throw NoteToolError("No note found for this ID. Use search_notes to find the correct ID.")
+            }
+            var note = notes[index]
+            switch request.tool {
+            case .get:
+                return .current(note)
+            case .update:
+                guard args.revision == NoteToolResult.token(for: note) else {
+                    throw NoteToolError("The note changed. Read it again with get_note before updating.")
+                }
+                guard args.title != nil || args.body != nil else {
+                    throw NoteToolError("Provide a title, a body, or both.")
+                }
+                if let title = args.title { note.title = title }
+                if let body = args.body { note.body = Tasks.fromMarkdown(body) }
+            case .append:
+                guard let body = args.body, !body.isEmpty else {
+                    throw NoteToolError("Provide non-empty Markdown to append.")
+                }
+                if !note.body.isEmpty && !note.body.hasSuffix("\n") && !body.hasPrefix("\n") {
+                    note.body += "\n"
+                }
+                note.body += Tasks.fromMarkdown(body)
+            default:
+                preconditionFailure("Only operations on an existing note reach this branch")
+            }
+            if note.title != notes[index].title || note.body != notes[index].body { note.modified = Date() }
+            try saveToolNote(note, index: index)
+            return .current(note)
+        }
+    }
+
+    private func saveToolNote(_ draft: Note, index: Int?) throws {
+        // Commit first, so a rejected tool call leaves the live editor and its
+        // pending saves alone. A successful write publishes the new note to UI.
+        try store.upsert(draft)
+        saveWork.removeValue(forKey: draft.id)?.cancel()
+        unsavedIDs.remove(draft.id)
+        if unsavedIDs.isEmpty { lastError = nil }
+        if let index { notes[index] = draft }
+        else { notes.append(draft) }
     }
 
     func updateTitle(id: String, title: String) {
@@ -167,57 +260,49 @@ final class NoteStore: ObservableObject {
         persist(notes[i])
     }
 
-    /// Removes the note but keeps it recoverable for ten seconds.
-    func delete(id: String) {
-        guard writable, let i = notes.firstIndex(where: { $0.id == id }) else { return }
-        // A second delete before the first undo window closes replaces
-        // pendingUndo; the earlier note is then unrecoverable, so its images
-        // are cleaned up now rather than leaked. Done while the new note is
-        // still in `notes` so an image it shares with the earlier note is not
-        // mistaken for unreferenced.
-        finalizePendingDelete()
+    @discardableResult
+    func delete(id: String, confirm: (Note) -> Bool = NoteStore.confirmDeletion) -> Bool {
+        guard writable, !isConfirmingDeletion, let note = note(id: id) else { return false }
+        isConfirmingDeletion = true
+        defer { isConfirmingDeletion = false }
+        guard confirm(note), let i = notes.firstIndex(where: { $0.id == id }) else { return false }
+
         let doomed = notes[i]
         do { try store.delete(id: id) }
-        catch { report(error); return }
+        catch { report(error); return false }
         saveWork.removeValue(forKey: id)?.cancel()
         unsavedIDs.remove(id)
         notes.remove(at: i)
-        pendingUndo = PendingDelete(note: doomed, deadline: Date().addingTimeInterval(10))
-        undoTimer?.invalidate()
-        undoTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { [weak self] _ in
-            DispatchQueue.main.async { self?.expireUndo() }
-        }
+        removeUnreferencedImages(from: doomed)
+        return true
     }
 
-    func undoDelete() {
-        guard writable, let p = pendingUndo else { return }
-        undoTimer?.invalidate()
-        notes.append(p.note)
-        persist(p.note)
-        pendingUndo = nil
+    private static func confirmDeletion(_ note: Note) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L10n.text("delete.confirm_title")
+        alert.informativeText = L10n.format("delete.confirm_message", note.displayTitle)
+        let delete = alert.addButton(withTitle: L10n.text("action.delete"))
+        delete.hasDestructiveAction = true
+        let cancel = alert.addButton(withTitle: L10n.text("action.cancel"))
+        delete.keyEquivalent = ""
+        cancel.keyEquivalent = "\u{1b}"
+        cancel.keyEquivalentModifierMask = []
+        NSApp.activate()
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
-    private func expireUndo() {
-        finalizePendingDelete()
-        pendingUndo = nil
-    }
-
-    /// Image cleanup waits out the undo window: the files must survive as long
-    /// as the note can come back. Ids another note still references are kept —
-    /// one image file may be shared by several notes.
-    private func finalizePendingDelete() {
-        guard let p = pendingUndo else { return }
-        let doomed = Set(ImageStore.referencedIDs(in: p.note.body))
+    private func removeUnreferencedImages(from note: Note) {
+        // Notes retained in previously selected folders may share these images.
+        guard store is Store else { return }
+        let doomed = Set(ImageStore.referencedIDs(in: note.body))
         guard !doomed.isEmpty else { return }
         let stillUsed = Set(notes.flatMap { ImageStore.referencedIDs(in: $0.body) })
         let unreferenced = doomed.subtracting(stillUsed)
         if !unreferenced.isEmpty { ImageStore.delete(ids: unreferenced.sorted()) }
     }
 
-    /// Quitting inside the undo window strands the pending note's images (the
-    /// row is already gone from SQLite, so undo cannot survive a relaunch).
-    /// Sweeping unreferenced files once at launch also covers any leak from a
-    /// crash between saving an image and persisting the body that uses it.
+    /// Sweeping at launch also covers crashes between writing the note and its images.
     private func removeOrphanedImages() {
         let used = Set(notes.flatMap { ImageStore.referencedIDs(in: $0.body) })
         let orphans = ImageStore.allIDs().filter { !used.contains($0) }
@@ -275,21 +360,6 @@ final class NoteStore: ObservableObject {
             if persist(n) { added += 1 }
         }
         return added
-    }
-
-    /// Insert or replace a note wholesale, keeping the timestamps it arrives
-    /// with. Sync uses this rather than `ingest`, which renumbers and re-ids its
-    /// input because it is importing strangers — a synced note is the same note,
-    /// carried here from another device.
-    func absorb(_ note: Note) {
-        guard writable else { return }
-        if let i = notes.firstIndex(where: { $0.id == note.id }) {
-            guard notes[i] != note else { return }
-            notes[i] = note
-        } else {
-            notes.append(note)
-        }
-        persist(note)
     }
 
     private func seedWelcomeNote() {
