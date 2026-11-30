@@ -172,7 +172,7 @@ struct FanColumn: View {
     }
 
     private var gripWidth: CGFloat {
-        guard !notes.isEmpty, hiddenCount == 0 else { return DeckGeom.tabWidth }
+        guard !notes.isEmpty else { return DeckGeom.tabWidth }
         return DeckGeom.visibleTabWidth(style: deck.style, height: layout.itemHeight)
     }
 
@@ -203,6 +203,7 @@ struct FanColumn: View {
                 .overlay(alignment: onRight ? .trailing : .leading) { spine }
 
                 DeckMoveGrip(width: gripWidth, onRight: onRight, isVisible: isRevealed && deck.state == .fan,
+                             gapAfterMoreTab: layout.hasMore && !layout.showsActions ? layout.moreGap : nil,
                              onMove: moveFan, onDrop: finishFanMove, onCancel: controller.cancelFanMove)
                     .opacity(isRevealed && deck.state == .fan ? 1 : 0)
                     .allowsHitTesting(isRevealed && deck.state == .fan)
@@ -513,6 +514,7 @@ private struct DeckMoveGrip: View {
     let width: CGFloat
     let onRight: Bool
     let isVisible: Bool
+    let gapAfterMoreTab: CGFloat?
     let onMove: (CGFloat) -> Void
     let onDrop: (CGFloat) -> Void
     let onCancel: () -> Void
@@ -521,12 +523,15 @@ private struct DeckMoveGrip: View {
     @GestureState private var dragging = false
 
     var body: some View {
+        let topGap = gapAfterMoreTab ?? DeckGeom.gripGap
+        let gripHeight = DeckGeom.gripHeight + DeckGeom.gripGap
+        let alignment = Alignment(horizontal: onRight ? .trailing : .leading,
+                                  vertical: gapAfterMoreTab == nil ? .center : .top)
         DeckGripDots(width: width)
         .opacity(hovering || dragging ? 1 : 0)
         .animation(.easeOut(duration: 0.12), value: hovering)
-        .frame(width: DeckGeom.tabWidth, height: DeckGeom.gripHeight,
-               alignment: onRight ? .trailing : .leading)
-        .padding(.top, DeckGeom.gripGap)
+        .frame(width: DeckGeom.tabWidth, height: gripHeight - topGap, alignment: alignment)
+        .padding(.top, topGap)
         .frame(width: DeckGeom.gripHitWidth, alignment: onRight ? .trailing : .leading)
         // The window server sends clicks through pixels with zero alpha,
         // even when SwiftUI's content shape covers them.
@@ -662,6 +667,7 @@ struct VerticalTabLabel: View {
     let strip: CGFloat
     let onRight: Bool
     let ink: Color
+    var inkOpacity = 0.85
 
     private var text: String { title.uppercased() }
     private var runs: [VerticalLabelRun] { VerticalLabelLayout.runs(for: text) }
@@ -676,9 +682,9 @@ struct VerticalTabLabel: View {
         if usesUprightGlyphs {
             let fitted = VerticalLabelLayout.fittingRuns(for: text,
                                                          maxAdvance: availableAdvance)
-            let displayRuns = onRight ? fitted : Array(fitted.reversed())
+            // A vertical title reads from top to bottom on either edge.
             VStack(spacing: 0) {
-                ForEach(Array(displayRuns.enumerated()), id: \.offset) { _, run in
+                ForEach(Array(fitted.enumerated()), id: \.offset) { _, run in
                     runView(run, availableWidth: availableAdvance)
                 }
             }
@@ -695,7 +701,7 @@ struct VerticalTabLabel: View {
                 .tracking(Ink.tabTracking)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .foregroundStyle(ink.opacity(0.85))
+                .foregroundStyle(ink.opacity(inkOpacity))
                 .frame(width: availableAdvance, height: DeckGeom.tabWidth)
                 .rotationEffect(.degrees(onRight ? 90 : -90))
                 .frame(width: DeckGeom.tabWidth, height: strip)
@@ -708,7 +714,7 @@ struct VerticalTabLabel: View {
         case .upright:
             Text(run.text)
                 .font(Ink.tabFont)
-                .foregroundStyle(ink.opacity(0.85))
+                .foregroundStyle(ink.opacity(inkOpacity))
                 .frame(width: max(20, DeckGeom.tabWidth - DeckGeom.labelInset),
                        height: run.advance)
         case .rotated:
@@ -717,9 +723,9 @@ struct VerticalTabLabel: View {
                 .tracking(Ink.tabTracking)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .foregroundStyle(ink.opacity(0.85))
+                .foregroundStyle(ink.opacity(inkOpacity))
                 .frame(width: availableWidth, height: DeckGeom.tabWidth)
-                .rotationEffect(.degrees(onRight ? 90 : -90))
+                .rotationEffect(.degrees(90))
                 .frame(width: DeckGeom.tabWidth, height: run.advance)
         }
     }
@@ -983,14 +989,8 @@ struct EmptyTab: View {
         Button(action: action) {
             ZStack(alignment: .top) {
                 edgeTabShape(onRight: onRight).fill(.ultraThinMaterial)
-                Text(L10n.text("note.new_tab").uppercased())
-                    .font(Ink.tabFont)
-                    .tracking(Ink.tabTracking)
-                    .foregroundStyle(.secondary)
-                    .frame(width: max(20, strip - DeckGeom.labelInset),
-                           height: DeckGeom.tabWidth)
-                    .rotationEffect(.degrees(onRight ? 90 : -90))
-                    .frame(width: DeckGeom.tabWidth, height: strip)
+                VerticalTabLabel(title: L10n.text("note.new_tab"), strip: strip,
+                                 onRight: onRight, ink: .secondary, inkOpacity: 1)
             }
             .frame(width: DeckGeom.tabWidth, height: height, alignment: .top)
             .contentShape(Rectangle())

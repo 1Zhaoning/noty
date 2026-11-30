@@ -193,7 +193,6 @@ enum DeckGeom {
 
     // Expanded — the note slides clear of the deck
     static var editorWidth: CGFloat { Settings.noteSize.width }
-    static var editorHeight: CGFloat { Settings.noteSize.height }
     /// The open note runs to the screen edge and covers its own tab, exactly as a
     /// pulled sticky would — so there is no gap between note and deck to tune.
     /// A little wider than the note so the lean has somewhere to go, and it grows

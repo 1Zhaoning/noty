@@ -1150,23 +1150,14 @@ struct NoteEditorView: View {
     }
 
     /// The note's own tab, carried along so it reads as growing out of the deck.
-    ///
-    /// `rotationEffect` is a render transform, not a layout one: a rotated label
-    /// still *measures* at its unrotated width, so the tint has to be sized on its
-    /// own and the label clipped into it, or the background bleeds across the note.
     private var gutter: some View {
         Rectangle()
             .fill(pal.dash.opacity(0.20))
             .frame(width: DeckGeom.gutterWidth)
             .overlay {
-                Text(note.displayTitle.uppercased())
-                    .font(Ink.tabFont)
-                    .tracking(Ink.tabTracking)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .foregroundStyle(pal.ink.opacity(0.7))
-                    .frame(width: DeckGeom.editorHeight - 44)
-                    .rotationEffect(.degrees(onRight ? 90 : -90))
+                VerticalTabLabel(title: note.displayTitle,
+                                 strip: deck.noteSize.height - 44 + DeckGeom.labelInset,
+                                 onRight: onRight, ink: pal.ink, inkOpacity: 0.7)
             }
             .clipped()
             .overlay(alignment: onRight ? .trailing : .leading) {
