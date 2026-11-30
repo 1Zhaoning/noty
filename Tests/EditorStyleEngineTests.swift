@@ -142,12 +142,24 @@ struct EditorStyleEngineTests {
         check(cjkHeight >= DeckGeom.tabGlyphAdvance * 2,
               "vertical CJK measurement must reserve one advance per character")
 
-        let fitted = VerticalLabelLayout.fittingRuns(
-            for: "中文标题", maxAdvance: DeckGeom.tabGlyphAdvance * 2.5)
-        check(fitted.last?.text == "…",
-              "a squeezed vertical title must end with an ellipsis")
-        check(fitted.reduce(0) { $0 + $1.advance } <= DeckGeom.tabGlyphAdvance * 2.5,
+        let cjk = VerticalLabelLayout.runs(for: "中文标题")
+        let cjkBudget = cjkHeight + VerticalLabelRun.ellipsis.advance
+        let fitted = VerticalLabelLayout.fittingRuns(cjk, maxAdvance: cjkBudget)
+        check(fitted == Array(cjk.prefix(2)) + [.ellipsis],
+              "a squeezed vertical title must fill its strip before the vertical ellipsis")
+        check(fitted.reduce(0) { $0 + $1.advance } <= cjkBudget,
               "fitted vertical title must stay within its strip")
+
+        let latin = VerticalLabelLayout.runs(for: "AGENT ROOM")
+        let fullWidth = DeckGeom.verticalLabelHeight("AGENT ROOM")
+        check(VerticalLabelLayout.fittingRuns(latin, maxAdvance: fullWidth) == latin,
+              "a title that fits exactly must retain its full text")
+        let latinBudget = DeckGeom.labelWidth("AGENT") + VerticalLabelRun.ellipsis.advance
+        let fittedLatin = VerticalLabelLayout.fittingRuns(latin, maxAdvance: latinBudget)
+        check(fittedLatin == [VerticalLabelRun(text: "AGENT", orientation: .rotated), .ellipsis],
+              "a squeezed Latin run must retain its fitting prefix and a vertical ellipsis")
+        check(VerticalLabelLayout.runs(for: "标题…").last == .ellipsis,
+              "an ellipsis already present in a derived title must also be vertical")
     }
 
     private static func testDeckGripLayout() {
@@ -157,6 +169,8 @@ struct EditorStyleEngineTests {
                                        style: .tabs)
         let eight = DeckGeom.layout(panelHeight: 900, count: 8, style: .tabs)
         let nine = DeckGeom.layout(panelHeight: 900, count: 9, style: .tabs)
+        check(eight.visibleStrip(for: 6) == eight.pitch && eight.visibleStrip(for: 7) == eight.itemHeight,
+              "the last tab title must be able to use the entire uncovered paper")
         check(!eight.overflows && nine.overflows, "the ninth note must make the deck scrollable")
         check(eight.pitch == nine.pitch && nine.visibleNotesHeight == 8.5 * nine.pitch,
               "overflow must start with eight full tab strips and half of the ninth")

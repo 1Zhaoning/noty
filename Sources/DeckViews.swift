@@ -88,7 +88,7 @@ struct DeckRootView: View {
         let idx = notes.firstIndex { $0.id == id } ?? 0
         let h = deck.openedHeight
         let fTop = fanTop(lay)
-        let strip = idx == lay.count - 1 ? lay.itemHeight : lay.pitch
+        let strip = lay.visibleStrip(for: idx)
         let offset = lay.overflows ? deck.fanScrollOffset : 0
         let stripCenter = fTop + min(max(0, CGFloat(idx) * lay.pitch + strip / 2 - offset), lay.visibleNotesHeight)
         let ideal = stripCenter - h / 2
@@ -307,7 +307,7 @@ struct FanColumn: View {
     private var stack: some View {
         VStack(spacing: layout.spacing) {
             if notes.isEmpty {
-                EmptyTab(height: layout.itemHeight, strip: layout.pitch, onRight: onRight) {
+                EmptyTab(height: layout.itemHeight, strip: layout.visibleStrip(for: 0), onRight: onRight) {
                     (NSApp.delegate as? AppDelegate)?.newNote()
                 }
                 .staged(index: 0, total: stagedCount, revealed: isRevealed, onRight: onRight)
@@ -328,7 +328,7 @@ struct FanColumn: View {
                                     isOpen: deck.state.expandedID == note.id,
                                     hovering: hoveredNoteID == note.id,
                                     height: layout.itemHeight,
-                                    strip: layout.pitch,
+                                    strip: layout.visibleStrip(for: idx),
                                     onRight: onRight,
                                     lifted: dragID == note.id,
                                     action: { open(note) },
@@ -679,52 +679,28 @@ struct VerticalTabLabel: View {
     let ink: Color
     var inkOpacity = 0.85
 
-    private var text: String { title.uppercased() }
-    private var runs: [VerticalLabelRun] { VerticalLabelLayout.runs(for: text) }
-    private var usesUprightGlyphs: Bool {
-        runs.contains { $0.orientation == .upright }
-    }
-    private var availableAdvance: CGFloat {
-        max(20, strip - DeckGeom.labelInset)
-    }
-
     var body: some View {
-        if usesUprightGlyphs {
-            let fitted = VerticalLabelLayout.fittingRuns(for: text,
-                                                         maxAdvance: availableAdvance)
-            // A vertical title reads from top to bottom on either edge.
-            VStack(spacing: 0) {
-                ForEach(Array(fitted.enumerated()), id: \.offset) { _, run in
-                    runView(run, availableWidth: availableAdvance)
-                }
+        let runs = VerticalLabelLayout.runs(for: title.uppercased())
+        let fitted = VerticalLabelLayout.fittingRuns(runs, maxAdvance: strip - DeckGeom.labelInset)
+        // Mixed titles read top to bottom. A fully rotated title keeps the
+        // edge's reading direction and carries its ellipsis at the reading end.
+        let readsUpward = !onRight && !runs.contains { $0.orientation == .upright }
+        let displayRuns = readsUpward ? Array(fitted.reversed()) : fitted
+        VStack(spacing: 0) {
+            ForEach(Array(displayRuns.enumerated()), id: \.offset) { _, run in
+                runView(run, rotation: readsUpward ? -90 : 90)
             }
-            // Keep short upright titles centred in the exposed strip just like
-            // the rotated Text path. A top anchor makes a four-character CJK
-            // title look stranded at the edge of a tall tab.
-            .frame(width: DeckGeom.tabWidth, height: strip, alignment: .center)
-        } else {
-            // Keep the established treatment for titles with no upright
-            // characters: one rotated Text preserves normal word shaping and
-            // SwiftUI's native tail ellipsis.
-            Text(text)
-                .font(Ink.tabFont)
-                .tracking(Ink.tabTracking)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .foregroundStyle(ink.opacity(inkOpacity))
-                .frame(width: availableAdvance, height: DeckGeom.tabWidth)
-                .rotationEffect(.degrees(onRight ? 90 : -90))
-                .frame(width: DeckGeom.tabWidth, height: strip)
         }
+        .foregroundStyle(ink.opacity(inkOpacity))
+        .frame(width: DeckGeom.tabWidth, height: strip)
     }
 
     @ViewBuilder
-    private func runView(_ run: VerticalLabelRun, availableWidth: CGFloat) -> some View {
+    private func runView(_ run: VerticalLabelRun, rotation: Double) -> some View {
         switch run.orientation {
         case .upright:
             Text(run.text)
                 .font(Ink.tabFont)
-                .foregroundStyle(ink.opacity(inkOpacity))
                 .frame(width: max(20, DeckGeom.tabWidth - DeckGeom.labelInset),
                        height: run.advance)
         case .rotated:
@@ -732,11 +708,18 @@ struct VerticalTabLabel: View {
                 .font(Ink.tabFont)
                 .tracking(Ink.tabTracking)
                 .lineLimit(1)
-                .truncationMode(.tail)
-                .foregroundStyle(ink.opacity(inkOpacity))
-                .frame(width: availableWidth, height: DeckGeom.tabWidth)
-                .rotationEffect(.degrees(90))
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(width: run.advance, height: DeckGeom.tabWidth)
+                .rotationEffect(.degrees(rotation))
                 .frame(width: DeckGeom.tabWidth, height: run.advance)
+        case .ellipsis:
+            let diameter = VerticalLabelRun.ellipsisDotDiameter
+            VStack(spacing: VerticalLabelRun.ellipsisDotGap) {
+                ForEach(0..<3) { _ in
+                    Circle().frame(width: diameter, height: diameter)
+                }
+            }
+            .frame(width: DeckGeom.tabWidth, height: run.advance)
         }
     }
 }

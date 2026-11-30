@@ -40,6 +40,10 @@ struct DeckLayout {
         CGFloat(count - 1) * pitch + itemHeight
     }
 
+    func visibleStrip(for index: Int) -> CGFloat {
+        index == count - 1 ? itemHeight : min(pitch, itemHeight)
+    }
+
     var cap: CGFloat { max(140, panelHeight - 76) }
     var nextTabPeekHeight: CGFloat { min(pitch, itemHeight) / 2 }
 
@@ -111,7 +115,7 @@ enum DeckGeom {
     /// `labelInset`. Keeping the two different is what leaves the last glyph room
     /// — sizing the strip to exactly the text width truncates on rounding.
     static var labelPad: CGFloat { s(20) }
-    static var labelInset: CGFloat { s(12) }
+    static var labelInset: CGFloat { s(8) }
     /// Tabs and notes are drawn a little past the screen edge so their lean cannot
     /// open a wedge of background between them and the edge they are stuck to.
     static var bleed: CGFloat { s(14) }
@@ -184,7 +188,7 @@ enum DeckGeom {
     static var cogGap: CGFloat { s(8) }
 
     /// The deck may claim at most this much of the screen before tabs start shrinking.
-    static let heightBudget: CGFloat = 0.68
+    static let heightBudget: CGFloat = 0.75
 
     /// The open note carries its own tab as a left gutter, so it reads as
     /// growing out of the deck rather than floating beside it. It matches the tab
@@ -238,11 +242,16 @@ enum DeckGeom {
 enum VerticalLabelOrientation: Equatable {
     case upright
     case rotated
+    case ellipsis
 }
 
 struct VerticalLabelRun: Equatable {
     let text: String
     let orientation: VerticalLabelOrientation
+
+    static let ellipsis = VerticalLabelRun(text: "…", orientation: .ellipsis)
+    static var ellipsisDotDiameter: CGFloat { 1.4 * DeckGeom.scale }
+    static var ellipsisDotGap: CGFloat { 1.3 * DeckGeom.scale }
 
     var advance: CGFloat {
         switch orientation {
@@ -250,6 +259,8 @@ struct VerticalLabelRun: Equatable {
             DeckGeom.tabGlyphAdvance
         case .rotated:
             DeckGeom.labelWidth(text)
+        case .ellipsis:
+            3 * Self.ellipsisDotDiameter + 2 * Self.ellipsisDotGap + 2 * DeckGeom.scale
         }
     }
 }
@@ -274,7 +285,10 @@ enum VerticalLabelLayout {
             let upright = isUpright(character)
                 && (!isSpace(character) || spaceIsBetweenUprightGlyphs(
                     in: characters, at: index))
-            if upright {
+            if character == "…" {
+                flushRotated()
+                result.append(.ellipsis)
+            } else if upright {
                 flushRotated()
                 // Keep each ideograph in its own line box. Grouping them into a
                 // single Text would make SwiftUI lay them out horizontally.
@@ -302,24 +316,38 @@ enum VerticalLabelLayout {
         }
     }
 
-    /// Truncate the logical title from its end, adding an upright ellipsis when
-    /// the display strip is squeezed by a short screen or a long title.
-    static func fittingRuns(for title: String, maxAdvance: CGFloat) -> [VerticalLabelRun] {
-        let text = title.uppercased()
-        let all = runs(for: text)
-        let total = all.reduce(0) { $0 + $1.advance }
-        guard total > maxAdvance else { return all }
+    /// Reserve room for a vertical ellipsis only when the whole title cannot fit.
+    static func fittingRuns(_ runs: [VerticalLabelRun], maxAdvance: CGFloat) -> [VerticalLabelRun] {
+        let total = runs.reduce(0) { $0 + $1.advance }
+        guard total > maxAdvance else { return runs }
 
-        let ellipsis = VerticalLabelRun(text: "…", orientation: .upright)
-        var prefix = ""
-        for character in text {
-            let candidate = prefix + String(character)
-            let candidateHeight = runs(for: candidate).reduce(0) { $0 + $1.advance }
-            guard candidateHeight + ellipsis.advance <= maxAdvance else { break }
-            prefix = candidate
+        let ellipsis = VerticalLabelRun.ellipsis
+        var remaining = maxAdvance - ellipsis.advance
+        guard remaining >= 0 else { return [] }
+
+        var fitted: [VerticalLabelRun] = []
+        for run in runs {
+            let advance = run.advance
+            if advance <= remaining {
+                fitted.append(run)
+                remaining -= advance
+                continue
+            }
+            if run.orientation == .rotated {
+                var prefix = ""
+                for character in run.text {
+                    let candidate = prefix + String(character)
+                    guard DeckGeom.labelWidth(candidate) <= remaining else { break }
+                    prefix = candidate
+                }
+                if !prefix.isEmpty {
+                    fitted.append(VerticalLabelRun(text: prefix, orientation: .rotated))
+                }
+            }
+            break
         }
 
-        return runs(for: prefix) + [ellipsis]
+        return fitted + [ellipsis]
     }
 
     static func isUpright(_ character: Character) -> Bool {
