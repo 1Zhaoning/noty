@@ -23,9 +23,9 @@ deck fans out.
 | **Fan** | Notes shingle down the edge 45 ms apart as vertical tabs, each keeping its colour and carrying its label vertically — CJK and emoji glyphs stay upright | pointer enters the pill |
 | **Expanded** | The note slides clear of the deck at full size, level with its own tab, which stays visible behind it | click a tab |
 
-The deck shows **five notes at a time** and puts the rest behind a `+N` tab, which
-opens the full list in a scrolling deck. A `+` button sits in the bottom corner
-while the deck is open.
+The deck shows **up to eight full tabs**. When more notes are available, the first
+half of the next tab fades out below them. Scroll the deck to reach later notes.
+A `+` button sits below the list while the deck is open.
 
 Tabs **shingle**: each one is full height but sits only a strip below the one
 before, lapping over it like a roof tile. That is what keeps the deck to roughly

@@ -24,37 +24,38 @@ enum DeckStyle: String, CaseIterable {
 struct DeckLayout {
     var itemHeight: CGFloat     // full height of one tab
     var pitch: CGFloat          // top-to-top spacing; < itemHeight means overlap
-    var moreGap: CGFloat
-    var moreHeight: CGFloat
     var count: Int
-    var hasMore: Bool
     var panelHeight: CGFloat
     var showsActions = true
 
     /// Negative for shingled tabs — VStack spacing that produces the overlap.
     var spacing: CGFloat { pitch - itemHeight }
 
-    var stackHeight: CGFloat {
-        guard count > 0 else { return 0 }
-        return CGFloat(count - 1) * pitch + itemHeight
-            + (hasMore ? moreGap + moreHeight : 0)
-            + (showsActions
-               ? DeckGeom.plusGap + DeckGeom.plusSize   // new note
-               + DeckGeom.cogGap + DeckGeom.cogSize     // settings
-               : 0)
+    private var actionsHeight: CGFloat {
+        guard showsActions else { return 0 }
+        return DeckGeom.plusGap + DeckGeom.plusSize + DeckGeom.cogGap + DeckGeom.cogSize
     }
 
-    var top: CGFloat { max(12, (panelHeight - stackHeight) / 2) }
-
-    /// Centre of the strip of item `index` that is actually visible.
-    func center(_ index: Int) -> CGFloat {
-        let strip = index == count - 1 ? itemHeight : pitch
-        return top + CGFloat(index) * pitch + strip / 2
+    private func notesHeight(for count: Int) -> CGFloat {
+        CGFloat(count - 1) * pitch + itemHeight
     }
 
     var cap: CGFloat { max(140, panelHeight - 76) }
-    var overflows: Bool { stackHeight > cap }
-    var visibleStackHeight: CGFloat { min(stackHeight, cap) }
+    var nextTabPeekHeight: CGFloat { min(pitch, itemHeight) / 2 }
+
+    var visibleNotesHeight: CGFloat {
+        let viewportBudget = max(1, cap - actionsHeight)
+        let contentHeight = notesHeight(for: count)
+        if count <= Settings.fanLimit && contentHeight <= viewportBudget {
+            return contentHeight
+        }
+        let fittingTabs = max(0, Int(((viewportBudget - nextTabPeekHeight) / pitch).rounded(.down)))
+        let wholeTabs = min(Settings.fanLimit, count - 1, fittingTabs)
+        return min(viewportBudget, CGFloat(wholeTabs) * pitch + nextTabPeekHeight)
+    }
+    var overflowHeight: CGFloat { max(0, notesHeight(for: count) - visibleNotesHeight) }
+    var overflows: Bool { overflowHeight > 0 }
+    var visibleStackHeight: CGFloat { visibleNotesHeight + actionsHeight }
     private var bottomFanTop: CGFloat {
         max(12, panelHeight - visibleStackHeight - DeckGeom.gripGap - DeckGeom.gripHeight - 12)
     }
@@ -100,7 +101,6 @@ enum DeckGeom {
 
     // Fan
     static var tabWidth: CGFloat { s(30) }
-    static var tabGap: CGFloat { s(7) }
     /// How far the next tab laps over the one before it.
     static var tabLap: CGFloat { s(40) }
     static var pitchMin: CGFloat { s(56) }
@@ -116,6 +116,8 @@ enum DeckGeom {
     /// open a wedge of background between them and the edge they are stuck to.
     static var bleed: CGFloat { s(14) }
     static var hoverLift: CGFloat { s(9) }
+    static var scrollEdgeFade: CGFloat { s(16) }
+    static var scrollTailPadding: CGFloat { s(4) }
     static var gripGap: CGFloat { s(4) }
     static var gripHeight: CGFloat { s(22) }
     static var gripHitWidth: CGFloat { s(42) }
@@ -181,8 +183,6 @@ enum DeckGeom {
     static var cogSize: CGFloat { plusSize }
     static var cogGap: CGFloat { s(8) }
 
-    static var moreTabHeight: CGFloat { s(34) }
-
     /// The deck may claim at most this much of the screen before tabs start shrinking.
     static let heightBudget: CGFloat = 0.68
 
@@ -206,15 +206,14 @@ enum DeckGeom {
         return pillPad * 2 + CGFloat(n) * dashHeight + CGFloat(n - 1) * dashGap
     }
 
-    static func layout(panelHeight: CGFloat, count: Int, hasMore: Bool,
+    static func layout(panelHeight: CGFloat, count: Int,
                        style: DeckStyle, longestLabel: CGFloat = 0,
                        showsActions: Bool = true) -> DeckLayout {
         let n = max(1, count)
         switch style {
         case .compact:
             return DeckLayout(itemHeight: chipHeight, pitch: chipHeight + chipGap,
-                              moreGap: chipGap, moreHeight: 22,
-                              count: n, hasMore: hasMore, panelHeight: panelHeight,
+                              count: n, panelHeight: panelHeight,
                               showsActions: showsActions)
         case .tabs:
             // The uncovered strip of each tab is sized to the longest label on the
@@ -222,14 +221,13 @@ enum DeckGeom {
             var pitch = min(pitchMax, max(pitchMin, longestLabel + labelPad))
 
             // Guard rail: on a short display, shrink rather than run off-screen.
-            let reserved = hasMore ? moreTabHeight + tabGap : 0
-            let budget = panelHeight * heightBudget - reserved
-            if CGFloat(n) * pitch + tabLap > budget {
-                pitch = max(pitchFloor, (budget - tabLap) / CGFloat(n))
+            let visibleCount = CGFloat(min(n, Settings.fanLimit))
+            let budget = panelHeight * heightBudget
+            if visibleCount * pitch + tabLap > budget {
+                pitch = max(pitchFloor, (budget - tabLap) / visibleCount)
             }
             return DeckLayout(itemHeight: pitch + tabLap, pitch: pitch,
-                              moreGap: tabGap, moreHeight: moreTabHeight,
-                              count: n, hasMore: hasMore, panelHeight: panelHeight,
+                              count: n, panelHeight: panelHeight,
                               showsActions: showsActions)
         }
     }

@@ -18,22 +18,6 @@
             <string>%ld 篇便笺</string>
         </dict>
     </dict>
-    <key>notes.more</key>
-    <dict>
-        <key>NSStringLocalizedFormatKey</key>
-        <string>%#@notes@</string>
-        <key>notes</key>
-        <dict>
-            <key>NSStringFormatSpecTypeKey</key>
-            <string>NSStringPluralRuleType</string>
-            <key>NSStringFormatValueTypeKey</key>
-            <string>ld</string>
-            <key>one</key>
-            <string>另外 %ld 篇便笺</string>
-            <key>other</key>
-            <string>另外 %ld 篇便笺</string>
-        </dict>
-    </dict>
     <key>export.choose_folder</key>
     <dict>
         <key>NSStringLocalizedFormatKey</key>

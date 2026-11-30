@@ -9,27 +9,15 @@ struct DeckRootView: View {
     @ObservedObject var store = NoteStore.shared
 
     private var onRight: Bool { !deck.onLeftEdge }
-    private var edge: Edge { onRight ? .trailing : .leading }
-
-    private var visible: [Note] {
-        deck.showAll ? store.active : Array(store.active.prefix(Settings.fanLimit))
-    }
-    private var hiddenCount: Int { max(0, store.active.count - Settings.fanLimit) }
-    private var showsMoreTab: Bool { !deck.showAll && hiddenCount > 0 }
     private var pillHeight: CGFloat { DeckGeom.pillHeight(noteCount: max(1, store.active.count)) }
-    /// An empty deck still draws one tab, so the stack is never zero-height.
-    private var itemCount: Int { max(1, visible.count) }
 
-    /// Longest vertical label currently on the deck — drives each tab's strip.
-    private var longestLabel: CGFloat {
-        visible.map { DeckGeom.verticalLabelHeight($0.displayTitle) }.max() ?? 0
-    }
-
-    private func layout(_ panelHeight: CGFloat) -> DeckLayout {
-        DeckGeom.layout(panelHeight: panelHeight, count: itemCount,
-                        hasMore: showsMoreTab, style: deck.style,
-                        longestLabel: longestLabel,
-                        showsActions: !(deck.alwaysShown && deck.hideActions))
+    private func layout(_ panelHeight: CGFloat, notes: [Note]) -> DeckLayout {
+        // Size tabs from the first page so the scroll area stays stable.
+        let longestLabel = notes.prefix(Settings.fanLimit)
+            .map { DeckGeom.verticalLabelHeight($0.displayTitle) }.max() ?? 0
+        return DeckGeom.layout(panelHeight: panelHeight, count: notes.count, style: deck.style,
+                               longestLabel: longestLabel,
+                               showsActions: !(deck.alwaysShown && deck.hideActions))
     }
 
     var body: some View {
@@ -40,18 +28,18 @@ struct DeckRootView: View {
         // drew with zero padding at the top corner of the screen.
         GeometryReader { geo in
             let h = max(1, geo.size.height)
-            let lay = layout(h)
+            let notes = store.active
+            let lay = layout(h, notes: notes)
 
             ZStack(alignment: onRight ? .topTrailing : .topLeading) {
 
-                if deck.fanVisible || h > lay.stackHeight {
+                if deck.fanVisible || h > lay.visibleStackHeight {
                     FanColumn(deck: deck, controller: controller,
-                              notes: visible, hiddenCount: showsMoreTab ? hiddenCount : 0,
-                              layout: lay, onRight: onRight, pillHeight: pillHeight)
+                              notes: notes, layout: lay, onRight: onRight, pillHeight: pillHeight)
                         .padding(.top, lay.clampedFanTop(fanTop(lay) + (deck.fanDragOffset ?? 0)))
                 }
 
-                PillView(notes: store.active)
+                PillView(notes: notes)
                     .padding(.top, pillTop(panelHeight: h))
                     .padding(onRight ? .trailing : .leading, 1)
                     .transaction { $0.animation = nil }
@@ -61,7 +49,7 @@ struct DeckRootView: View {
                 // Declared last so it covers the deck, flush to the screen edge.
                 if let id = deck.state.expandedID, let note = store.note(id: id) {
                     NoteEditorView(note: note, deck: deck, controller: controller, onRight: onRight)
-                        .padding(.top, editorTop(lay, id: id))
+                        .padding(.top, editorTop(lay, id: id, notes: notes))
                         .transition(.asymmetric(insertion: .identity, removal: .modifier(
                             active: NotePull(hidden: true, onRight: onRight),
                             identity: NotePull(hidden: false, onRight: onRight))))
@@ -95,13 +83,14 @@ struct DeckRootView: View {
     }
 
     /// Keep the open note level with its own tab, without letting it run off-screen.
-    private func editorTop(_ lay: DeckLayout, id: String) -> CGFloat {
+    private func editorTop(_ lay: DeckLayout, id: String, notes: [Note]) -> CGFloat {
         if let top = deck.openedTop { return top }
-        let idx = visible.firstIndex { $0.id == id } ?? 0
+        let idx = notes.firstIndex { $0.id == id } ?? 0
         let h = deck.openedHeight
         let fTop = fanTop(lay)
         let strip = idx == lay.count - 1 ? lay.itemHeight : lay.pitch
-        let stripCenter = fTop + CGFloat(idx) * lay.pitch + strip / 2
+        let offset = lay.overflows ? deck.fanScrollOffset : 0
+        let stripCenter = fTop + min(max(0, CGFloat(idx) * lay.pitch + strip / 2 - offset), lay.visibleNotesHeight)
         let ideal = stripCenter - h / 2
         let lowest = max(10, lay.panelHeight - h - 10)
         let resolved = min(max(10, ideal), lowest)
@@ -154,7 +143,6 @@ struct FanColumn: View {
     @ObservedObject var deck: DeckModel
     unowned let controller: DeckController
     let notes: [Note]
-    let hiddenCount: Int
     let layout: DeckLayout
     let onRight: Bool
     let pillHeight: CGFloat
@@ -178,6 +166,7 @@ struct FanColumn: View {
 
     private var activePreviewNote: Note? {
         guard let id = previewNoteID, dragID == nil, deck.state.expandedID == nil else { return nil }
+        guard previewTop < layout.visibleNotesHeight, previewTop + layout.itemHeight > 0 else { return nil }
         return notes.first { $0.id == id }
     }
 
@@ -186,24 +175,63 @@ struct FanColumn: View {
         return idx
     }
 
+    private var previewTop: CGFloat {
+        CGFloat(previewIndex) * layout.pitch - (layout.overflows ? deck.fanScrollOffset : 0)
+    }
+
+    private var dockAlignment: HorizontalAlignment { onRight ? .trailing : .leading }
+
+    private var scrollEdgeMask: some View {
+        let fadeHeight = min(DeckGeom.scrollEdgeFade, layout.visibleNotesHeight / 4)
+        let top = min(fadeHeight, deck.fanScrollOffset)
+        let remaining = layout.overflowHeight + DeckGeom.scrollTailPadding - deck.fanScrollOffset
+        let bottom = min(layout.nextTabPeekHeight, layout.visibleNotesHeight, remaining)
+        return VStack(spacing: 0) {
+            if top > 1 {
+                LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                    .frame(height: top)
+            }
+            Color.black
+            if bottom > 1 {
+                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: bottom)
+            }
+        }
+    }
+
     var body: some View {
         ZStack(alignment: onRight ? .topTrailing : .topLeading) {
-            VStack(alignment: onRight ? .trailing : .leading, spacing: 0) {
-                Group {
+            VStack(alignment: dockAlignment, spacing: 0) {
+                VStack(alignment: dockAlignment, spacing: 0) {
                     if layout.overflows {
                         ScrollView(.vertical, showsIndicators: false) {
-                            stack.padding(.vertical, 4)
+                            stack.frame(width: DeckGeom.fanWidth, alignment: onRight ? .trailing : .leading)
+                                .padding(.bottom, DeckGeom.scrollTailPadding)
                         }
-                        .frame(height: layout.cap)
-                        .scrollClipDisabled()
+                        .frame(width: DeckGeom.fanWidth, height: layout.visibleNotesHeight)
+                        .mask { scrollEdgeMask }
+                        // Keep wheel events inside the deck across gaps between tabs.
+                        .background(Color.black.opacity(1.0 / 255.0))
+                        .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                            max(0, geometry.contentOffset.y + geometry.contentInsets.top)
+                        } action: { _, offset in
+                            deck.fanScrollOffset = offset
+                        }
                     } else {
                         stack
+                    }
+                    if layout.showsActions {
+                        PlusButton { (NSApp.delegate as? AppDelegate)?.newNote() }
+                            .padding(.top, DeckGeom.plusGap)
+                            .staged(index: actionIndex, total: stagedCount, revealed: isRevealed, onRight: onRight)
+                        CogButton { (NSApp.delegate as? AppDelegate)?.openSettings() }
+                            .padding(.top, DeckGeom.cogGap)
+                            .staged(index: actionIndex + 1, total: stagedCount, revealed: isRevealed, onRight: onRight)
                     }
                 }
                 .overlay(alignment: onRight ? .trailing : .leading) { spine }
 
                 DeckMoveGrip(width: gripWidth, onRight: onRight, isVisible: isRevealed && deck.state == .fan,
-                             gapAfterMoreTab: layout.hasMore && !layout.showsActions ? layout.moreGap : nil,
                              onMove: moveFan, onDrop: finishFanMove, onCancel: controller.cancelFanMove)
                     .opacity(isRevealed && deck.state == .fan ? 1 : 0)
                     .allowsHitTesting(isRevealed && deck.state == .fan)
@@ -220,7 +248,7 @@ struct FanColumn: View {
                     previewNoteID = nil
                     open(previewNote)
                 }
-                .padding(.top, CGFloat(previewIndex) * layout.pitch)
+                .padding(.top, max(0, previewTop))
                 .padding(onRight ? .trailing : .leading, DeckGeom.tabWidth + 10)
                 .transition(.asymmetric(
                     insertion: .opacity.combined(with: .offset(x: onRight ? 10 : -10)),
@@ -267,6 +295,9 @@ struct FanColumn: View {
         controller.finishFanMove(position: position)
     }
 
+    private var actionIndex: Int { max(1, min(notes.count, Settings.fanLimit)) }
+    private var stagedCount: Int { actionIndex + (layout.showsActions ? 2 : 0) }
+
     /// The lap comes from negative stack spacing — real layout, so hit areas follow
     /// the tabs. (`.offset` would draw them in the right place but leave their taps
     /// behind at the top of the stack.) Paint order is left to declaration order: a
@@ -274,13 +305,12 @@ struct FanColumn: View {
     /// explicit `zIndex` per tab is *not* equivalent — it reorders neighbours and
     /// breaks the shingle.
     private var stack: some View {
-        let total = notes.count + (hiddenCount > 0 ? 1 : 0) + (layout.showsActions ? 2 : 0)
-        return VStack(spacing: layout.spacing) {
+        VStack(spacing: layout.spacing) {
             if notes.isEmpty {
                 EmptyTab(height: layout.itemHeight, strip: layout.pitch, onRight: onRight) {
                     (NSApp.delegate as? AppDelegate)?.newNote()
                 }
-                .staged(index: 0, total: 3, revealed: isRevealed, onRight: onRight)
+                .staged(index: 0, total: stagedCount, revealed: isRevealed, onRight: onRight)
             }
             ForEach(Array(notes.enumerated()), id: \.element.id) { idx, note in
                 Group {
@@ -337,22 +367,8 @@ struct FanColumn: View {
                 // zIndex reorders neighbours and breaks the shingle; leaving the
                 // rest at the default keeps their declaration order intact.
                 .zIndex(dragID == note.id ? 900 : 0)
-                .staged(index: idx, total: total, revealed: isRevealed, onRight: onRight)
-            }
-            if hiddenCount > 0 {
-                MoreTab(count: hiddenCount, height: layout.moreHeight, onRight: onRight) {
-                    deck.showAll = true
-                }
-                .padding(.top, layout.moreGap - layout.spacing)   // undo the lap
-                .staged(index: notes.count, total: total, revealed: isRevealed, onRight: onRight)
-            }
-            if layout.showsActions {
-                PlusButton { (NSApp.delegate as? AppDelegate)?.newNote() }
-                    .padding(.top, DeckGeom.plusGap - layout.spacing)
-                    .staged(index: notes.count + (hiddenCount > 0 ? 1 : 0), total: total, revealed: isRevealed, onRight: onRight)
-                CogButton { (NSApp.delegate as? AppDelegate)?.openSettings() }
-                    .padding(.top, DeckGeom.cogGap - layout.spacing)
-                    .staged(index: notes.count + (hiddenCount > 0 ? 1 : 0) + 1, total: total, revealed: isRevealed, onRight: onRight)
+                .staged(index: min(idx, actionIndex - 1), total: stagedCount,
+                        revealed: isRevealed, onRight: onRight)
             }
         }
         .frame(width: DeckGeom.tabWidth)
@@ -460,7 +476,7 @@ struct FanColumn: View {
         EdgeLine()
             .stroke(style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
             .foregroundStyle(Color.white.opacity(0.35))
-            .frame(width: 1, height: min(layout.stackHeight + 26, layout.cap))
+            .frame(width: 1, height: min(layout.visibleStackHeight + 26, layout.cap))
             .padding(onRight ? .trailing : .leading, 3)
             .allowsHitTesting(false)
     }
@@ -514,7 +530,6 @@ private struct DeckMoveGrip: View {
     let width: CGFloat
     let onRight: Bool
     let isVisible: Bool
-    let gapAfterMoreTab: CGFloat?
     let onMove: (CGFloat) -> Void
     let onDrop: (CGFloat) -> Void
     let onCancel: () -> Void
@@ -523,15 +538,12 @@ private struct DeckMoveGrip: View {
     @GestureState private var dragging = false
 
     var body: some View {
-        let topGap = gapAfterMoreTab ?? DeckGeom.gripGap
-        let gripHeight = DeckGeom.gripHeight + DeckGeom.gripGap
-        let alignment = Alignment(horizontal: onRight ? .trailing : .leading,
-                                  vertical: gapAfterMoreTab == nil ? .center : .top)
         DeckGripDots(width: width)
         .opacity(hovering || dragging ? 1 : 0)
         .animation(.easeOut(duration: 0.12), value: hovering)
-        .frame(width: DeckGeom.tabWidth, height: gripHeight - topGap, alignment: alignment)
-        .padding(.top, topGap)
+        .frame(width: DeckGeom.tabWidth, height: DeckGeom.gripHeight,
+               alignment: onRight ? .trailing : .leading)
+        .padding(.top, DeckGeom.gripGap)
         .frame(width: DeckGeom.gripHitWidth, alignment: onRight ? .trailing : .leading)
         // The window server sends clicks through pixels with zero alpha,
         // even when SwiftUI's content shape covers them.
@@ -813,6 +825,8 @@ struct VerticalTab: View {
         .offset(y: dy)
         .contentShape(Rectangle())
         .gesture(press)
+        // A tab in the floating deck must receive the press that makes the window key.
+        .allowsWindowActivationEvents()
         .onHover(perform: onHoverChanged)
         .animation(.spring(response: 0.28, dampingFraction: 0.8), value: isOpen)
         .animation(.spring(response: 0.26, dampingFraction: 0.75), value: lifted)
@@ -952,30 +966,6 @@ struct NotePreviewCard: View {
         }
         .buttonStyle(.plain)
         .onHover { onHoverChanged?($0) }
-    }
-}
-
-struct MoreTab: View {
-    let count: Int
-    let height: CGFloat
-    let onRight: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            ZStack {
-                edgeTabShape(onRight: onRight, radius: 9)
-                    .fill(.ultraThinMaterial)
-                    .shadow(color: .black.opacity(0.18), radius: 5, x: onRight ? -2 : 2, y: 1)
-                Text("+\(count)")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .frame(width: DeckGeom.tabWidth, height: height)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(TabPressStyle())
-        .help(L10n.plural("notes.more", count))
     }
 }
 

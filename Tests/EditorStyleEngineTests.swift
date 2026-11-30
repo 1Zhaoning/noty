@@ -151,10 +151,20 @@ struct EditorStyleEngineTests {
     }
 
     private static func testDeckGripLayout() {
-        let compact = DeckGeom.layout(panelHeight: 800, count: 4, hasMore: true,
+        let compact = DeckGeom.layout(panelHeight: 800, count: 4,
                                       style: .compact, showsActions: false)
-        let overflow = DeckGeom.layout(panelHeight: 600, count: 40, hasMore: false,
+        let overflow = DeckGeom.layout(panelHeight: 600, count: 40,
                                        style: .tabs)
+        let eight = DeckGeom.layout(panelHeight: 900, count: 8, style: .tabs)
+        let nine = DeckGeom.layout(panelHeight: 900, count: 9, style: .tabs)
+        check(!eight.overflows && nine.overflows, "the ninth note must make the deck scrollable")
+        check(eight.pitch == nine.pitch && nine.visibleNotesHeight == 8.5 * nine.pitch,
+              "overflow must start with eight full tab strips and half of the ninth")
+        let compactOverflow = DeckGeom.layout(panelHeight: 800, count: 9, style: .compact)
+        check(compactOverflow.visibleNotesHeight == 8 * compactOverflow.pitch + compactOverflow.itemHeight / 2,
+              "the compact deck must reveal half of the ninth chip, excluding spacing")
+        check(nine.visibleStackHeight > nine.visibleNotesHeight,
+              "deck actions must have room below the scrolling notes")
         let pill = DeckGeom.pillHeight(noteCount: 40)
         for layout in [compact, overflow] {
             for top in [-500.0, 45.0, 400.0, 1500.0] {

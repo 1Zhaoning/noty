@@ -135,7 +135,6 @@
 "note.title_reset" = "恢复自动标题";
 "note.untitled" = "新便笺";
 "notes.count" = "%ld 篇便笺";
-"notes.more" = "另外 %ld 篇便笺";
 
 "settings.deck.caption" = "设置便笺在屏幕边缘的显示方式。";
 "settings.deck.detection_area" = "感应区域";

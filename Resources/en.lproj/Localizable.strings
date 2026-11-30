@@ -135,7 +135,6 @@
 "note.title_reset" = "Reset to Auto Title";
 "note.untitled" = "New note";
 "notes.count" = "%ld notes";
-"notes.more" = "%ld more notes";
 
 "settings.deck.caption" = "How the notes sit on the screen edge.";
 "settings.deck.detection_area" = "Detection area";

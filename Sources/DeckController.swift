@@ -24,7 +24,7 @@ enum DeckState: Equatable {
 
 final class DeckModel: ObservableObject {
     @Published var state: DeckState = .rest
-    @Published var showAll = false          // "+N more" opened into a scrolling list
+    @Published var fanScrollOffset: CGFloat = 0
     @Published var findQuery: String?       // nil = find bar hidden
     @Published var revealTick = 0           // bumped to restage the fan animation
 
@@ -243,7 +243,7 @@ final class DeckController: NSObject {
         // only runs above the resting state — with the tabs kept open, that means
         // it runs for an open note and not for the fan.
         if new.rank > restingState.rank { startIdleWatch() } else { stopIdleWatch() }
-        if new == restingState { model.showAll = false; model.findQuery = nil }
+        if new == restingState { model.findQuery = nil }
     }
 
     /// Anything the user does keeps the deck awake.

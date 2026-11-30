@@ -92,9 +92,8 @@ enum Settings {
         set { d.set(newValue, forKey: "displayTarget") }
     }
 
-    /// Max tabs the fan shows before collapsing the remainder into "+N".
-    /// Five keeps every tab at full size instead of squeezing the deck.
-    static let fanLimit = 5
+    /// Maximum number of complete tabs before the next tab peeks into view.
+    static let fanLimit = 8
 
     /// Body text size inside a note.
     static let fontSizes: [(nameKey: String, size: Double)] = [
