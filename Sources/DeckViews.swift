@@ -489,24 +489,22 @@ private struct DeckGripDots: View {
     var body: some View {
         let baseDiameter = DeckGeom.tabWidth * 0.12
         let diameter = Int(baseDiameter.rounded(.up))
-        let minimumStep = diameter + 1
-        let columnStep = max(minimumStep, Int((width - 3.25 * baseDiameter).rounded()))
-        let rowStep = max(minimumStep, Int((1.45 * baseDiameter).rounded()))
+        let step = max(diameter + 1, Int((1.45 * baseDiameter).rounded()))
         let scale = max(1, Int(displayScale.rounded()))
-        if let image = Self.raster(diameter: scale * diameter,
-                                   columnStep: scale * columnStep, rowStep: scale * rowStep) {
+        if let image = Self.raster(diameter: scale * diameter, step: scale * step) {
             Image(decorative: image, scale: CGFloat(scale))
                 .interpolation(.none)
                 .frame(width: width)
         }
     }
 
-    private static func raster(diameter: Int, columnStep: Int, rowStep: Int) -> CGImage? {
+    private static func raster(diameter: Int, step: Int) -> CGImage? {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let alpha = CGImageAlphaInfo.premultipliedLast.rawValue
+        let side = step + diameter
         guard let dot = CGContext(data: nil, width: diameter, height: diameter, bitsPerComponent: 8,
                                   bytesPerRow: 0, space: colorSpace, bitmapInfo: alpha),
-              let grid = CGContext(data: nil, width: columnStep + diameter, height: rowStep + diameter,
+              let grid = CGContext(data: nil, width: side, height: side,
                                    bitsPerComponent: 8, bytesPerRow: 0, space: colorSpace, bitmapInfo: alpha)
         else { return nil }
 
@@ -518,7 +516,7 @@ private struct DeckGripDots: View {
         grid.interpolationQuality = .none
         for row in 0..<2 {
             for column in 0..<2 {
-                grid.draw(stamp, in: CGRect(x: column * columnStep, y: row * rowStep,
+                grid.draw(stamp, in: CGRect(x: column * step, y: row * step,
                                             width: diameter, height: diameter))
             }
         }
