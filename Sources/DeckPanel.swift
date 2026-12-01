@@ -1,5 +1,20 @@
 import AppKit
+import ColorSync
 import SwiftUI
+
+extension NSScreen {
+    var deckDisplayID: CGDirectDisplayID? {
+        (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    }
+
+    var deckDisplayTarget: String? {
+        guard let id = deckDisplayID else { return nil }
+        guard let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() else {
+            return "id:\(id)"
+        }
+        return "uuid:\(CFUUIDCreateString(nil, uuid) as String)"
+    }
+}
 
 // MARK: - Geometry
 

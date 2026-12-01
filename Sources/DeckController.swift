@@ -108,9 +108,7 @@ final class DeckController: NSObject {
     private var restingState: DeckState { Settings.deckAlwaysShown ? .fan : .rest }
 
     var screen: NSScreen? {
-        NSScreen.screens.first {
-            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == displayID
-        }
+        NSScreen.screens.first { $0.deckDisplayID == displayID }
     }
 
     init(displayID: CGDirectDisplayID) {
@@ -199,6 +197,7 @@ final class DeckController: NSObject {
     }
 
     func hide() {
+        cancelDetach()
         panel.orderOut(nil)
     }
 
@@ -207,6 +206,7 @@ final class DeckController: NSObject {
     private func setState(_ new: DeckState) {
         let old = model.state
         guard old != new else { return }
+        if new == .rest || old.expandedID != new.expandedID { cancelDetach() }
         shrinkWork?.cancel(); shrinkWork = nil
         DeckLog.line("setState \(old) -> \(new)  panel=\(Int(panel.frame.width))x\(Int(panel.frame.height))")
 
@@ -403,11 +403,12 @@ final class DeckController: NSObject {
         // Only follow the drag across displays when the deck is already pinned to
         // one. Doing it under "All Displays" would take the deck off every other
         // screen as a side effect of nudging the pill up a bit.
-        if Settings.displayTarget != "all",
-           let id = (targetScreen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value {
-            Settings.displayTarget = "id:\(id)"
+        if Settings.displayTarget != "all", let target = targetScreen.deckDisplayTarget {
+            Settings.displayTarget = target
+            SettingsWindow.shared.syncPreferences()
+        } else {
+            (NSApp.delegate as? AppDelegate)?.refreshDecks()
         }
-        (NSApp.delegate as? AppDelegate)?.refreshDecks()
     }
 
     /// The panel is wide enough to hold an open note, but the deck itself only
@@ -440,9 +441,9 @@ final class DeckController: NSObject {
         noteActivity()
         // Already floating somewhere on the screen — focus it there instead of
         // opening the same body in two editors.
-        if FloatingNote.shared.noteID == id {
-            NSLog("Noty: expand \(id.prefix(6)) routed to floating note")
-            FloatingNote.shared.focus(); return
+        if let floating = FloatingNote.showing(id) {
+            floating.focus()
+            return
         }
         if model.state.expandedID != id {
             model.openedHeight = Settings.noteSize.height
@@ -479,24 +480,57 @@ final class DeckController: NSObject {
     /// panel at its current on-screen position, so the paper continues under
     /// the cursor rather than jumping to it.
     func detachExpandedNote(at pointer: NSPoint) {
-        guard let id = model.state.expandedID else { return }
+        guard let id = model.state.expandedID, model.detachingID == nil else { return }
         let size = Settings.floatingNoteSize
         let frame = panel.frame
         let onRight = !Settings.deckOnLeftEdge
         let top = model.openedTop ?? (frame.height - size.height) / 2
         let origin = NSPoint(x: onRight ? frame.maxX - size.width : frame.minX,
                              y: frame.maxY - top - size.height)
-        model.detachingID = id
-        FloatingNote.shared.present(id: id, under: pointer,
-                                    grabOffset: NSPoint(x: pointer.x - origin.x,
-                                                        y: pointer.y - origin.y))
+        let grabOffset = NSPoint(x: pointer.x - origin.x, y: pointer.y - origin.y)
+        startDetach(id, at: pointer, grabOffset: grabOffset)
     }
 
-    /// Mouse released: the note lives on the screen now, the deck steps back.
+    func detachTab(_ id: String, at pointer: NSPoint) {
+        guard model.detachingID == nil else { return }
+        if let floating = FloatingNote.showing(id) {
+            floating.focus()
+            return
+        }
+        let size = Settings.floatingNoteSize
+        let inset = DeckGeom.tabWidth / 2
+        let grabOffset = NSPoint(x: Settings.deckOnLeftEdge ? inset : size.width - inset,
+                                 y: size.height - inset)
+        startDetach(id, at: pointer, grabOffset: grabOffset)
+    }
+
+    private func startDetach(_ id: String, at pointer: NSPoint, grabOffset: NSPoint) {
+        guard FloatingNote.present(id: id, under: pointer, grabOffset: grabOffset) else { return }
+        model.detachingID = id
+        model.isDragging = true
+    }
+
+    func moveDetachedNote(to pointer: NSPoint) {
+        guard let id = model.detachingID else { return }
+        FloatingNote.showing(id)?.dragTo(pointer)
+    }
+
+    /// Mouse released: the note lives on the screen now. Close its docked editor if open.
     func finishDetach() {
-        FloatingNote.shared.endDrag(cancelled: false)
+        guard let id = model.detachingID else { return }
+        endDetach(cancelled: false)
+        if model.state.expandedID == id { setState(.fan) }
+    }
+
+    func cancelDetach() {
+        endDetach(cancelled: true)
+    }
+
+    private func endDetach(cancelled: Bool) {
+        guard let id = model.detachingID else { return }
         model.detachingID = nil
-        setState(.fan)
+        model.isDragging = false
+        FloatingNote.showing(id)?.endDrag(cancelled: cancelled)
     }
 
     /// Dismiss the whole deck, note and tabs together.
@@ -687,12 +721,12 @@ final class DeckController: NSObject {
             displayMenu.addItem(.separator())
 
             for screen in NSScreen.screens {
-                guard let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value else { continue }
+                guard let target = screen.deckDisplayTarget else { continue }
                 let name = screen.localizedName
                 let title = screen == NSScreen.main ? L10n.format("display.named_main", name) : name
                 let it = NSMenuItem(title: title, action: #selector(AppDelegate.setDisplayTarget(_:)), keyEquivalent: "")
-                it.representedObject = "id:\(id)"
-                it.state = Settings.displayTarget == "id:\(id)" ? .on : .off
+                it.representedObject = target
+                it.state = Settings.displayTarget == target ? .on : .off
                 displayMenu.addItem(it)
             }
             displayItem.submenu = displayMenu
@@ -746,34 +780,20 @@ final class DeckManager {
 
     private func targetDisplayIDs() -> Set<CGDirectDisplayID> {
         let screens = NSScreen.screens
-        guard !screens.isEmpty else { return [] }
-
-        let screenMap: [CGDirectDisplayID: NSScreen] = Dictionary(uniqueKeysWithValues: screens.compactMap { s in
-            guard let id = (s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value else { return nil }
-            return (id, s)
-        })
-
-        let mainID: CGDirectDisplayID = {
-            if let main = NSScreen.main,
-               let id = (main.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value {
-                return id
-            }
-            return screenMap.keys.first ?? CGMainDisplayID()
-        }()
+        let ids = screens.compactMap(\.deckDisplayID)
+        guard let firstID = ids.first else { return [] }
+        let mainID = NSScreen.main?.deckDisplayID ?? firstID
 
         let target = Settings.displayTarget
-        if target == "all" {
-            return Set(screenMap.keys)
-        } else if target == "main" {
+        if target == "main" {
             return [mainID]
-        } else if target.hasPrefix("id:"), let id = UInt32(target.dropFirst(3)) {
-            if screenMap.keys.contains(id) {
-                return [id]
-            } else {
-                return [mainID]
-            }
         }
-        return Set(screenMap.keys)
+        if target.hasPrefix("uuid:") || target.hasPrefix("id:") {
+            let selectedID = screens.first { $0.deckDisplayTarget == target }?.deckDisplayID
+            // While a selected display is offline, use the main display without changing the preference.
+            return [selectedID ?? mainID]
+        }
+        return Set(ids)
     }
 
     func rebuild() {
@@ -805,7 +825,7 @@ final class DeckManager {
     var focused: DeckController? {
         let p = NSEvent.mouseLocation
         if let s = NSScreen.screens.first(where: { $0.frame.contains(p) }),
-           let id = (s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value,
+           let id = s.deckDisplayID,
            let deck = decks[id] {
             return deck
         }

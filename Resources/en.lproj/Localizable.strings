@@ -38,6 +38,7 @@
 "display.all" = "All Displays";
 "display.main" = "Main Display";
 "display.named_main" = "%@ (Main)";
+"display.unavailable" = "Selected display is disconnected";
 "edge.left" = "Left";
 "edge.right" = "Right";
 

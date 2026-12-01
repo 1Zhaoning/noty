@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import ServiceManagement
 
@@ -86,9 +87,17 @@ enum Settings {
     }
     private static var cachedYRatio: CGFloat?
 
-    /// Target display: "all" for all screens, "main" for primary, or "id:<displayID>".
+    /// A named display is saved by UUID so the preference survives display ID changes.
     static var displayTarget: String {
-        get { d.string(forKey: "displayTarget") ?? "all" }
+        get {
+            let target = d.string(forKey: "displayTarget") ?? "all"
+            // An old numeric preference can be migrated when that screen is available.
+            guard target.hasPrefix("id:"), let id = UInt32(target.dropFirst(3)),
+                  let screen = NSScreen.screens.first(where: { $0.deckDisplayID == id }),
+                  let stableTarget = screen.deckDisplayTarget, stableTarget != target else { return target }
+            d.set(stableTarget, forKey: "displayTarget")
+            return stableTarget
+        }
         set { d.set(newValue, forKey: "displayTarget") }
     }
 

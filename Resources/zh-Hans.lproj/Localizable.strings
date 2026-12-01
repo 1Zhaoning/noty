@@ -38,6 +38,7 @@
 "display.all" = "所有显示器";
 "display.main" = "主显示器";
 "display.named_main" = "%@（主显示器）";
+"display.unavailable" = "所选显示器未连接";
 "edge.left" = "左侧";
 "edge.right" = "右侧";
 

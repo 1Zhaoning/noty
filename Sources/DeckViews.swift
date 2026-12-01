@@ -166,7 +166,7 @@ struct FanColumn: View {
     }
 
     private var activePreviewNote: Note? {
-        guard let id = previewNoteID, dragID == nil, deck.state.expandedID == nil else { return nil }
+        guard let id = previewNoteID, !deck.isDragging, deck.state.expandedID == nil else { return nil }
         guard previewTop < layout.visibleNotesHeight, previewTop + layout.itemHeight > 0 else { return nil }
         return notes.first { $0.id == id }
     }
@@ -315,13 +315,14 @@ struct FanColumn: View {
                 .staged(index: 0, total: stagedCount, revealed: isRevealed, onRight: onRight)
             }
             ForEach(Array(notes.enumerated()), id: \.element.id) { idx, note in
+                let interact: (TabAction) -> Void = { handle($0, note: note, index: idx) }
                 Group {
                     if deck.style == .compact {
                         ChipTab(note: note,
                                 isOpen: deck.state.expandedID == note.id,
                                 hovering: hoveredNoteID == note.id,
                                 onRight: onRight,
-                                action: { open(note) },
+                                interact: interact,
                                 onHoverChanged: { inside in
                                     handleHover(note: note, inside: inside)
                                 })
@@ -333,30 +334,9 @@ struct FanColumn: View {
                                     strip: layout.visibleStrip(for: idx),
                                     onRight: onRight,
                                     lifted: dragID == note.id,
-                                    action: { open(note) },
-                                    onDragChanged: { dy in
-                                        if dragID != note.id {
-                                            dragID = note.id
-                                            dragTarget = idx
-                                            deck.isDragging = true
-                                            hoveredNoteID = nil
-                                            cancelHoverOpen()
-                                            cancelHoverPreview()
-                                        }
-                                        // Assign only on a real slot change, so the
-                                        // column redraws a handful of times per drag
-                                        // rather than on every pointer move.
-                                        let next = target(from: idx, dy: dy)
-                                        if next != dragTarget { dragTarget = next }
-                                    },
+                                    interact: interact,
                                     onHoverChanged: { inside in
                                         handleHover(note: note, inside: inside)
-                                    },
-                                    onDragEnded: { dy in
-                                        let to = target(from: idx, dy: dy)
-                                        dragID = nil
-                                        deck.isDragging = false
-                                        if to != idx { NoteStore.shared.reorder(id: note.id, by: to - idx) }
                                     })
                     }
                 }
@@ -378,6 +358,44 @@ struct FanColumn: View {
         // their new slots instead of snapping (issue #34). Keyed on the ids so
         // a drag in progress — same ids — is never slowed down by it.
         .animation(.easeInOut(duration: 0.18), value: notes.map(\.id))
+    }
+
+    private func handle(_ action: TabAction, note: Note, index: Int) {
+        switch action {
+        case .press:
+            cancelHoverOpen()
+            previewWork?.cancel()
+            previewNoteID = nil
+        case .click:
+            open(note)
+        case .reorder(let dy):
+            if dragID != note.id {
+                dragID = note.id
+                dragTarget = index
+                deck.isDragging = true
+                hoveredNoteID = nil
+            }
+            let next = target(from: index, dy: dy)
+            if next != dragTarget { dragTarget = next }
+        case .drop(let dy):
+            dragID = nil
+            deck.isDragging = false
+            let to = target(from: index, dy: dy)
+            if to != index { NoteStore.shared.reorder(id: note.id, by: to - index) }
+        case .pull:
+            hoveredNoteID = nil
+            controller?.detachTab(note.id, at: NSEvent.mouseLocation)
+        case .move:
+            if deck.detachingID == note.id { controller?.moveDetachedNote(to: NSEvent.mouseLocation) }
+        case .release:
+            if deck.detachingID == note.id { controller?.finishDetach() }
+        case .cancel:
+            if dragID == note.id {
+                dragID = nil
+                deck.isDragging = false
+            }
+            if deck.detachingID == note.id { controller?.cancelDetach() }
+        }
     }
 
     private func handleHover(note: Note, inside: Bool) {
@@ -404,7 +422,7 @@ struct FanColumn: View {
     private func scheduleHoverOpen(_ id: String) {
         hoverWork?.cancel()
         let work = DispatchWorkItem {
-            guard deck.openOnHover, dragID == nil, deck.state.expandedID != id else { return }
+            guard deck.openOnHover, !deck.isDragging, deck.state.expandedID != id else { return }
             previewNoteID = nil
             controller?.expand(id)
         }
@@ -422,7 +440,7 @@ struct FanColumn: View {
             }
         }
         let work = DispatchWorkItem {
-            guard dragID == nil, deck.state.expandedID == nil, deck.tabPreview,
+            guard !deck.isDragging, deck.state.expandedID == nil, deck.tabPreview,
                   !deck.openOnHover else { return }
             withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
                 previewNoteID = note.id
@@ -725,7 +743,7 @@ struct VerticalTabLabel: View {
 ///
 /// Tabs overlap, so the label is pinned to the top of the tab — the part that
 /// stays uncovered. Hovering pulls the tab inward without moving its slot.
-struct VerticalTab: View {
+private struct VerticalTab: View {
     let note: Note
     let isOpen: Bool
     let hovering: Bool
@@ -733,41 +751,8 @@ struct VerticalTab: View {
     let strip: CGFloat          // the part of this tab the next one does not cover
     let onRight: Bool
     var lifted: Bool = false
-    let action: () -> Void
-    var onDragChanged: (CGFloat) -> Void = { _ in }
-    var onHoverChanged: (Bool) -> Void = { _ in }
-    var onDragEnded: (CGFloat) -> Void = { _ in }
-
-    @State private var dragging = false
-    /// Held here rather than on the column: the dragged tab has to follow the
-    /// pointer every frame, and keeping that state local means one small view
-    /// redraws instead of every tab, its shadow and its material.
-    @State private var dy: CGFloat = 0
-
-    /// Past this much vertical travel it is a reorder, not a tap.
-    private static let slop: CGFloat = 5
-
-    /// One gesture, not a tap competing with a long-press. A press that never
-    /// travels is a tap; anything that travels is a drag — and once it is a drag
-    /// the tap can no longer fire, so dragging a tab cannot also open its note.
-    private var press: some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { v in
-                if !dragging, abs(v.translation.height) > Self.slop { dragging = true }
-                guard dragging else { return }
-                dy = v.translation.height
-                onDragChanged(dy)          // the column only reacts if the slot changed
-            }
-            .onEnded { v in
-                if dragging {
-                    onDragEnded(v.translation.height)
-                } else if abs(v.translation.height) <= Self.slop {
-                    action()
-                }
-                dragging = false
-                dy = 0
-            }
-    }
+    let interact: (TabAction) -> Void
+    let onHoverChanged: (Bool) -> Void
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -798,12 +783,7 @@ struct VerticalTab: View {
         .modifier(TabHoverLift(active: hovering && !lifted, onRight: onRight))
         // Keep the pointer target in the tab's slot while the paper moves.
         .frame(width: DeckGeom.tabWidth, height: height)
-        // Dragging tracks the pointer directly; the hover animation stays inside the frame.
-        .offset(y: dy)
-        .contentShape(Rectangle())
-        .gesture(press)
-        // A tab in the floating deck must receive the press that makes the window key.
-        .allowsWindowActivationEvents()
+        .modifier(TabPress(onRight: onRight, canReorder: true, interact: interact))
         .onHover(perform: onHoverChanged)
         .animation(.spring(response: 0.28, dampingFraction: 0.8), value: isOpen)
         .animation(.spring(response: 0.26, dampingFraction: 0.75), value: lifted)
@@ -813,33 +793,113 @@ struct VerticalTab: View {
 }
 
 /// Compact style — colour only, so the deck barely touches the screen.
-struct ChipTab: View {
+private struct ChipTab: View {
     let note: Note
     let isOpen: Bool
     let hovering: Bool
     let onRight: Bool
-    let action: () -> Void
-    var onHoverChanged: (Bool) -> Void = { _ in }
+    let interact: (TabAction) -> Void
+    let onHoverChanged: (Bool) -> Void
 
     var body: some View {
-        Button(action: action) {
-            edgeTabShape(onRight: onRight, radius: DeckGeom.chipCornerRadius)
-                .fill(note.palette.dash)
-                .frame(width: DeckGeom.chipWidth, height: DeckGeom.chipHeight)
-                .shadow(color: .black.opacity(isOpen || hovering ? 0.34 : 0.22), radius: isOpen || hovering ? 8 : 5,
-                        x: onRight ? -2 : 2, y: 1)
-                .rotationEffect(.degrees(DeckGeom.lean(onRight: onRight) * DeckGeom.compactLeanFactor),
-                                anchor: onRight ? .trailing : .leading)
-                .offset(x: onRight ? DeckGeom.bleed / 2 : -DeckGeom.bleed / 2)
-                .modifier(TabHoverLift(active: hovering, onRight: onRight))
-                .frame(width: DeckGeom.chipWidth, height: DeckGeom.chipHeight)
-                .contentShape(Rectangle())
+        edgeTabShape(onRight: onRight, radius: DeckGeom.chipCornerRadius)
+            .fill(note.palette.dash)
+            .frame(width: DeckGeom.chipWidth, height: DeckGeom.chipHeight)
+            .shadow(color: .black.opacity(isOpen || hovering ? 0.34 : 0.22), radius: isOpen || hovering ? 8 : 5,
+                    x: onRight ? -2 : 2, y: 1)
+            .rotationEffect(.degrees(DeckGeom.lean(onRight: onRight) * DeckGeom.compactLeanFactor),
+                            anchor: onRight ? .trailing : .leading)
+            .offset(x: onRight ? DeckGeom.bleed / 2 : -DeckGeom.bleed / 2)
+            .modifier(TabHoverLift(active: hovering, onRight: onRight))
+            .frame(width: DeckGeom.chipWidth, height: DeckGeom.chipHeight)
+            .modifier(TabPress(onRight: onRight, canReorder: false, interact: interact))
+            .animation(.spring(response: 0.26, dampingFraction: 0.8), value: isOpen)
+            .onHover { onHoverChanged($0) }
+            .noteContextMenu(note)
+            .help(note.displayTitle)
+            .accessibilityLabel(note.displayTitle)
+    }
+}
+
+private enum TabAction {
+    case press, click, reorder(CGFloat), drop(CGFloat), pull, move, release, cancel
+}
+
+private struct TabPress: ViewModifier {
+    let onRight: Bool
+    let canReorder: Bool
+    let interact: (TabAction) -> Void
+
+    private enum Mode { case pending, reordering, pulling }
+    @State private var mode = Mode.pending
+    @State private var reorderOffset: CGFloat = 0
+    @GestureState private var pressed = false
+    private static let clickSlop: CGFloat = 5
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(!canReorder && pressed && mode == .pending ? 0.97 : 1)
+            .offset(y: reorderOffset)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .updating($pressed) { _, active, _ in active = true }
+                .onChanged { update($0.translation) }
+                .onEnded { finish($0.translation) })
+            // The first press must be delivered even when another app is active.
+            .allowsWindowActivationEvents()
+            .onChange(of: pressed) { _, active in
+                if active { interact(.press) }
+                else {
+                    DispatchQueue.main.async {
+                        guard !pressed, mode != .pending else { return }
+                        interact(.cancel)
+                        reset()
+                    }
+                }
+            }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { interact(.click) }
+    }
+
+    private func update(_ translation: CGSize) {
+        let dx = translation.width
+        let dy = translation.height
+        if mode == .pending {
+            // Lock the direction once the mouse commits to pulling or reordering.
+            let inward = onRight ? -dx : dx
+            if inward >= DeckGeom.tabWidth / 2 && inward > abs(dy) {
+                mode = .pulling
+                interact(.pull)
+                return
+            }
+            if canReorder && abs(dy) > Self.clickSlop && abs(dy) >= abs(dx) {
+                mode = .reordering
+            }
         }
-        .buttonStyle(TabPressStyle())
-        .animation(.spring(response: 0.26, dampingFraction: 0.8), value: isOpen)
-        .onHover { onHoverChanged($0) }
-        .noteContextMenu(note)
-        .help(note.displayTitle)
+        if mode == .pulling { interact(.move) }
+        if mode == .reordering {
+            reorderOffset = dy
+            interact(.reorder(dy))
+        }
+    }
+
+    private func finish(_ translation: CGSize) {
+        switch mode {
+        case .pending:
+            if abs(translation.width) <= Self.clickSlop && abs(translation.height) <= Self.clickSlop {
+                interact(.click)
+            }
+        case .pulling:
+            interact(.release)
+        case .reordering:
+            interact(.drop(translation.height))
+        }
+        reset()
+    }
+
+    private func reset() {
+        mode = .pending
+        reorderOffset = 0
     }
 }
 

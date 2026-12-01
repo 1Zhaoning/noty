@@ -197,14 +197,13 @@ export archives carry them as base64, so a round-trip keeps every picture.
   never turn into a launcher.
 - **Drag to reorder.** Drag a tab up or down and the others step aside to show
   where it will land.
-- **Pull a note anywhere.** Grab the open note by its tab-gutter and drag it
-  off the deck — it becomes a floating sticky wherever you drop it, draggable
+- **Pull a note anywhere.** Drag a tab toward the center of the screen, or grab
+  the tab-gutter of an open note. It becomes a floating sticky wherever you drop it, draggable
   by its header, across displays, and resizable from any edge or corner. It
   remembers the size you stretch it to. Idle a minute and it tucks itself back to
   the edge, exactly like a note on the deck. Unpinned it stacks like any
-  window — other windows can cover it; pin it and it stays on top and never
-  tucks. One floats
-  at a time — pulling out a second tucks the first.
+  window — other windows can cover it. Pin it to keep it on top and prevent
+  idle tucking. Multiple notes can float independently.
 - **Hide the deck completely.** Settings → Deck: nothing shows at rest — no
   pill, no dashes. The edge strip still wakes the tabs on hover. Off by
   default.

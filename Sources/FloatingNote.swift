@@ -4,26 +4,36 @@ import SwiftUI
 /// A note pulled off the deck and left wherever it was dropped. It keeps the
 /// deck's manners: idle too long and it tucks itself back to the screen edge —
 /// unless it is pinned, in which case it stays put like any good sticky.
-/// One at a time, matching the deck's one-open-note model; pulling a second
-/// note out tucks the first.
 final class FloatingNote: NSObject, NSWindowDelegate {
-    static let shared = FloatingNote()
+    private static var shown: [String: FloatingNote] = [:]
 
-    private(set) var noteID: String?
+    private let noteID: String
     private var panel: NSPanel?
     private var idleTimer: Timer?
     private var lastActivity = Date()
     private var keyMonitor: Any?
+    private var isDetaching = true
 
-    var isShowing: Bool { noteID != nil }
+    private init(noteID: String) {
+        self.noteID = noteID
+        super.init()
+    }
+
+    static func showing(_ id: String) -> FloatingNote? { shown[id] }
 
     // MARK: Presenting
 
     /// Called mid-drag, the moment the note crosses the detach threshold. The
     /// panel appears under the pointer and `dragTo` steers it until mouse-up.
-    func present(id: String, under pointer: NSPoint, grabOffset: NSPoint) {
-        if noteID != nil { tuck(animated: false) }
+    static func present(id: String, under pointer: NSPoint, grabOffset: NSPoint) -> Bool {
+        guard shown[id] == nil else { return false }
+        let floating = FloatingNote(noteID: id)
+        shown[id] = floating
+        floating.show(under: pointer, grabOffset: grabOffset)
+        return true
+    }
 
+    private func show(under pointer: NSPoint, grabOffset: NSPoint) {
         let size = Settings.floatingNoteSize
         // .resizable on a borderless window is what turns every edge and
         // corner into a native live-resize band, system cursors included —
@@ -42,12 +52,12 @@ final class FloatingNote: NSObject, NSWindowDelegate {
         p.isReleasedWhenClosed = false
         p.delegate = self
         p.contentView = NSHostingView(rootView: FloatingNoteView(
-            noteID: id,
+            noteID: noteID,
             onActivity: { [weak self] in self?.lastActivity = Date() },
+            onPinChange: { [weak self] in self?.applyLevel() },
             onClose: { [weak self] in self?.tuck() }))
         p.contentView?.layoutSubtreeIfNeeded()
 
-        noteID = id
         panel = p
         self.grabOffset = grabOffset
         dragTo(pointer)
@@ -79,6 +89,7 @@ final class FloatingNote: NSObject, NSWindowDelegate {
     /// Mouse released: the note now lives here. Take key so typing just works.
     func endDrag(cancelled: Bool) {
         if cancelled { tuck(animated: false); return }
+        isDetaching = false
         lastActivity = Date()
         applyLevel()
         panel?.makeKeyAndOrderFront(nil)
@@ -89,9 +100,9 @@ final class FloatingNote: NSObject, NSWindowDelegate {
     /// stays above everything, the way a sticky stuck to the bezel would.
     /// During the pull itself the panel stays at .floating regardless, so it
     /// cannot slide underneath the deck's own panel mid-drag.
-    func applyLevel() {
-        guard let panel, let id = noteID else { return }
-        let pinned = NoteStore.shared.note(id: id)?.pinned ?? false
+    private func applyLevel() {
+        guard let panel, !isDetaching else { return }
+        let pinned = NoteStore.shared.note(id: noteID)?.pinned ?? false
         let level: NSWindow.Level = pinned ? .floating : .normal
         if panel.level != level { panel.level = level }
     }
@@ -126,15 +137,17 @@ final class FloatingNote: NSObject, NSWindowDelegate {
     func tuck(animated: Bool = true) {
         guard let panel else { return }
         stopIdleWatch()
-        let id = noteID
-        noteID = nil
+        NoteStore.shared.flush(id: noteID)
         self.panel = nil
+        Self.shown.removeValue(forKey: noteID)
 
         let finish = {
             panel.orderOut(nil)
             panel.contentView = nil
         }
         guard animated, let screen = panel.screen ?? NSScreen.main else { finish(); return }
+        panel.ignoresMouseEvents = true
+        if panel.isKeyWindow { panel.resignKey() }
         let onRight = !Settings.deckOnLeftEdge
         var target = panel.frame
         target.origin.x = onRight ? screen.frame.maxX - 8 : screen.frame.minX - target.width + 8
@@ -145,9 +158,7 @@ final class FloatingNote: NSObject, NSWindowDelegate {
             panel.animator().alphaValue = 0
         }, completionHandler: {
             finish()
-            panel.alphaValue = 1
         })
-        _ = id
     }
 
     // MARK: Idle
@@ -163,13 +174,13 @@ final class FloatingNote: NSObject, NSWindowDelegate {
             return event
         }
         idleTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            guard let self, let panel = self.panel, let id = self.noteID else { return }
+            guard let self, let panel = self.panel else { return }
             // A note deleted or archived elsewhere has nothing left to float.
-            guard let note = NoteStore.shared.note(id: id), !note.archived else {
+            guard let note = NoteStore.shared.note(id: self.noteID), !note.archived else {
                 self.tuck(animated: false); return
             }
             self.applyLevel()
-            if note.pinned || panel.isKeyWindow
+            if self.isDetaching || note.pinned || panel.isKeyWindow
                 || panel.frame.insetBy(dx: -8, dy: -8).contains(NSEvent.mouseLocation) {
                 self.lastActivity = Date()
                 return
@@ -198,6 +209,7 @@ private final class FloatingPanel: NSPanel {
 private struct FloatingNoteView: View {
     let noteID: String
     let onActivity: () -> Void
+    let onPinChange: () -> Void
     let onClose: () -> Void
 
     @ObservedObject private var store = NoteStore.shared
@@ -248,7 +260,8 @@ private struct FloatingNoteView: View {
             Spacer(minLength: 6)
             Button {
                 NoteStore.shared.togglePin(id: note.id)
-                FloatingNote.shared.applyLevel()
+                onActivity()
+                onPinChange()
             } label: {
                 Image(systemName: note.pinned ? "pin.fill" : "pin")
                     .font(Ink.bodyFont(11).weight(.semibold))
@@ -259,7 +272,7 @@ private struct FloatingNoteView: View {
             .buttonStyle(.plain)
             .foregroundStyle(pal.ink.opacity(note.pinned ? 0.85 : 0.4))
             .help(note.pinned ? L10n.text("help.unpin") : L10n.text("help.pin"))
-            Button { flush(); onClose() } label: {
+            Button(action: onClose) {
                 Image(systemName: "xmark")
                     .font(Ink.bodyFont(10).weight(.bold))
                     .frame(width: 18, height: 18)

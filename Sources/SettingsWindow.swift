@@ -185,7 +185,10 @@ final class SettingsModel: ObservableObject {
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil, queue: .main) { [weak self] _ in
-                self?.screens = NSScreen.screens
+                guard let self else { return }
+                let target = Settings.displayTarget
+                self.screens = NSScreen.screens
+                if self.displayTarget != target { self.displayTarget = target }
             }
     }
 
@@ -379,11 +382,15 @@ struct SettingsView: View {
                     Picker("", selection: $model.displayTarget) {
                         Text(L10n.text("display.all")).tag("all")
                         Text(L10n.text("display.main")).tag("main")
+                        if model.displayTarget != "all", model.displayTarget != "main",
+                           !model.screens.contains(where: { $0.deckDisplayTarget == model.displayTarget }) {
+                            Text(L10n.text("display.unavailable")).tag(model.displayTarget)
+                        }
                         ForEach(model.screens, id: \.self) { s in
-                            if let id = (s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value {
+                            if let target = s.deckDisplayTarget {
                                 let name = s.localizedName
                                 let title = s == NSScreen.main ? L10n.format("display.named_main", name) : name
-                                Text(title).tag("id:\(id)")
+                                Text(title).tag(target)
                             }
                         }
                     }.labelsHidden()

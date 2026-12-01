@@ -1096,7 +1096,7 @@ struct NoteEditorView: View {
     private var titleBinding: Binding<String> {
         Binding(get: { title }, set: { store.updateTitle(id: note.id, title: $0) })
     }
-    @State private var detaching = false
+    @GestureState private var draggingGutter = false
     @FocusState private var findFocused: Bool
     @FocusState private var titleFocused: Bool
     private static let headerHeight: CGFloat = 32
@@ -1171,22 +1171,26 @@ struct NoteEditorView: View {
             // here hides but stays in the hierarchy — removing it would end
             // this very gesture mid-drag.
             .gesture(DragGesture(minimumDistance: 8, coordinateSpace: .global)
+                .updating($draggingGutter) { _, active, _ in active = true }
                 .onChanged { v in
-                    if detaching {
-                        FloatingNote.shared.dragTo(NSEvent.mouseLocation)
+                    if deck.detachingID == note.id {
+                        controller?.moveDetachedNote(to: NSEvent.mouseLocation)
                     } else if (onRight ? -v.translation.width : v.translation.width) > 40 {
-                        detaching = true
-                        deck.isDragging = true
                         flush()
                         controller?.detachExpandedNote(at: NSEvent.mouseLocation)
                     }
                 }
                 .onEnded { _ in
-                    guard detaching else { return }
-                    detaching = false
-                    deck.isDragging = false
+                    guard deck.detachingID == note.id else { return }
                     controller?.finishDetach()
                 })
+            .onChange(of: draggingGutter) { _, active in
+                guard !active, deck.detachingID == note.id else { return }
+                // A cancelled drag resets the gesture state without calling onEnded.
+                DispatchQueue.main.async { [weak controller] in
+                    if deck.detachingID == note.id { controller?.cancelDetach() }
+                }
+            }
     }
 
     private var header: some View {
